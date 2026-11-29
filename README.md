@@ -35,9 +35,12 @@ three; every setting comes from a `.env` file that git ignores.
 
 | Service  | Address                                   | Login                                  |
 |----------|-------------------------------------------|----------------------------------------|
-| Postgres | `localhost:${POSTGRES_PORT}`              | `POSTGRES_USER` / `POSTGRES_PASSWORD`  |
-| Redis    | `localhost:${REDIS_PORT}`                 | none (bound to 127.0.0.1 only)         |
-| RabbitMQ | `localhost:${RABBITMQ_PORT}`, web UI on `localhost:${RABBITMQ_UI_PORT}` | `RABBITMQ_USER` / `RABBITMQ_PASSWORD` |
+| Postgres | `127.0.0.1:${POSTGRES_PORT}`              | `POSTGRES_USER` / `POSTGRES_PASSWORD`  |
+| Redis    | `127.0.0.1:${REDIS_PORT}`                 | none (reachable from this PC only)     |
+| RabbitMQ | `127.0.0.1:${RABBITMQ_PORT}`, web UI on `127.0.0.1:${RABBITMQ_UI_PORT}` | `RABBITMQ_USER` / `RABBITMQ_PASSWORD` |
+
+The ports are published on IPv4 only. Use `127.0.0.1` rather than `localhost`: on Windows,
+`localhost` tries IPv6 first and each connection stalls until it times out.
 
 3. Stop them with `docker compose down`. The data stays in Docker volumes; add `-v`
    (`docker compose down -v`) to delete it too.
