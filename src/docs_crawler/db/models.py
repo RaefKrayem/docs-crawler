@@ -1,0 +1,225 @@
+"""Database tables.
+
+The unique constraints are what make writes idempotent: a job that runs twice (retry,
+crashed worker) inserts the same keys again, and `ON CONFLICT DO NOTHING` drops the copy.
+Pages are never deleted; a page that disappears gets `removed_at`, and every version of
+its documents is kept.
+"""
+
+import uuid
+from collections.abc import Iterable
+from datetime import datetime
+from typing import Final, get_args
+
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    Computed,
+    DateTime,
+    ForeignKey,
+    Identity,
+    Index,
+    MetaData,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from docs_crawler.processing.clean import Site
+
+SITES: Final = get_args(Site)
+CRAWL_MODES: Final = ("full", "incremental")
+CRAWL_STATUSES: Final = ("pending", "running", "finished", "failed")
+EVENT_TYPES: Final = ("created", "changed")
+
+# Fixed names for every constraint and index, so Alembic migrations can refer to them
+# (and drop them) by a name that does not change between databases.
+NAMING_CONVENTION: Final = {
+    "ix": "ix_%(table_name)s_%(column_0_N_name)s",
+    "uq": "uq_%(table_name)s_%(column_0_N_name)s",
+    "ck": "ck_%(table_name)s_%(constraint_name)s",
+    "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
+    "pk": "pk_%(table_name)s",
+}
+
+# Titles weigh more than body text when search results are ranked. 'english' is cast to
+# regconfig because Postgres only allows immutable expressions in a generated column.
+SEARCH_VECTOR_SQL: Final = (
+    "setweight(to_tsvector('english'::regconfig, title), 'A') || "
+    "setweight(to_tsvector('english'::regconfig, body_text), 'B')"
+)
+
+
+def one_of(column: str, values: Iterable[str]) -> str:
+    """Return a CHECK expression limiting `column` to fixed values from this module."""
+    allowed = ", ".join(f"'{value}'" for value in values)
+    return f"{column} IN ({allowed})"
+
+
+class Base(DeclarativeBase):
+    metadata = MetaData(naming_convention=NAMING_CONVENTION)
+    # Every timestamp keeps its timezone, so times written by different workers compare.
+    type_annotation_map = {datetime: DateTime(timezone=True)}  # noqa: RUF012
+
+
+def bigint_id() -> Mapped[int]:
+    return mapped_column(BigInteger, Identity(), primary_key=True)
+
+
+def created_now() -> Mapped[datetime]:
+    return mapped_column(server_default=func.now())
+
+
+class Crawl(Base):
+    """One crawl run, full or incremental, with progress counters for the dashboard."""
+
+    __tablename__ = "crawls"
+    __table_args__ = (
+        CheckConstraint(one_of("mode", CRAWL_MODES), name="mode"),
+        CheckConstraint(one_of("status", CRAWL_STATUSES), name="status"),
+        CheckConstraint(
+            "pages_queued >= 0 AND pages_fetched >= 0 AND pages_failed >= 0",
+            name="counters_not_negative",
+        ),
+    )
+
+    id: Mapped[int] = bigint_id()
+    mode: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, server_default="pending")
+    created_at: Mapped[datetime] = created_now()
+    started_at: Mapped[datetime | None]
+    finished_at: Mapped[datetime | None]
+    # Workers update these with "SET n = n + 1", which is atomic across workers.
+    pages_queued: Mapped[int] = mapped_column(server_default="0")
+    pages_fetched: Mapped[int] = mapped_column(server_default="0")
+    pages_failed: Mapped[int] = mapped_column(server_default="0")
+
+
+class Page(Base):
+    """One canonical URL. Never deleted: a page that disappears gets `removed_at`."""
+
+    __tablename__ = "pages"
+    __table_args__ = (CheckConstraint(one_of("site", SITES), name="site"),)
+
+    id: Mapped[int] = bigint_id()
+    site: Mapped[str] = mapped_column(Text)
+    url: Mapped[str] = mapped_column(Text, unique=True)  # normalized by normalize_url
+    first_seen_at: Mapped[datetime] = created_now()
+    last_crawled_at: Mapped[datetime | None]
+    removed_at: Mapped[datetime | None]
+    # Validators from the last 200 answer, sent back as If-None-Match / If-Modified-Since.
+    etag: Mapped[str | None] = mapped_column(Text)
+    last_modified: Mapped[str | None] = mapped_column(Text)
+
+
+class Fetch(Base):
+    """One HTTP answer for a page within a crawl, with the raw HTML as received."""
+
+    __tablename__ = "fetches"
+    __table_args__ = (
+        UniqueConstraint("crawl_id", "page_id"),
+        CheckConstraint("status_code BETWEEN 100 AND 599", name="status_code"),
+        # Finds a page's latest raw HTML without scanning every crawl.
+        Index(None, "page_id", "fetched_at"),
+    )
+
+    id: Mapped[int] = bigint_id()
+    crawl_id: Mapped[int] = mapped_column(ForeignKey("crawls.id"))
+    page_id: Mapped[int] = mapped_column(ForeignKey("pages.id"))
+    status_code: Mapped[int]
+    fetched_at: Mapped[datetime]
+    final_url: Mapped[str] = mapped_column(Text)  # after redirects; links resolve against it
+    etag: Mapped[str | None] = mapped_column(Text)
+    last_modified: Mapped[str | None] = mapped_column(Text)
+    raw_html: Mapped[str | None] = mapped_column(Text)  # None for a 304, which has no body
+
+
+class Document(Base):
+    """One version of a page's cleaned content. Old versions are kept."""
+
+    __tablename__ = "documents"
+    __table_args__ = (
+        UniqueConstraint("page_id", "version"),
+        # The same content is stored once per page, however often it is crawled.
+        UniqueConstraint("page_id", "content_hash"),
+        CheckConstraint("version >= 1", name="version_positive"),
+        CheckConstraint("content_hash ~ '^[0-9a-f]{64}$'", name="content_hash_sha256"),
+        Index(None, "search", postgresql_using="gin"),
+    )
+
+    # document_id(url, version): a job that runs twice computes the same id.
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    page_id: Mapped[int] = mapped_column(ForeignKey("pages.id"))
+    version: Mapped[int]
+    title: Mapped[str] = mapped_column(Text)
+    blocks: Mapped[list[dict[str, object]]] = mapped_column(JSONB)
+    body_text: Mapped[str] = mapped_column(Text)  # all block text, for the search vector
+    content_hash: Mapped[str] = mapped_column(Text)
+    crawled_at: Mapped[datetime]
+    site_fields: Mapped[dict[str, str]] = mapped_column(JSONB, server_default="{}")
+    # Filled by Postgres on every insert; deferred so normal loads skip it.
+    search: Mapped[str] = mapped_column(
+        TSVECTOR, Computed(SEARCH_VECTOR_SQL, persisted=True), deferred=True
+    )
+
+
+class Link(Base):
+    """A link found in a document: the edges of the page graph (GraphRAG in Phase 2)."""
+
+    __tablename__ = "links"
+    __table_args__ = (
+        UniqueConstraint("document_id", "target_url", "text"),
+        Index(None, "target_url"),  # "which pages link here"
+    )
+
+    id: Mapped[int] = bigint_id()
+    document_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("documents.id"))
+    target_url: Mapped[str] = mapped_column(Text)
+    text: Mapped[str] = mapped_column(Text)  # may be empty, e.g. an image link
+
+
+class RejectedDocument(Base):
+    """A page whose cleaned content failed schema validation, with the reason."""
+
+    __tablename__ = "rejected_documents"
+
+    id: Mapped[int] = bigint_id()
+    crawl_id: Mapped[int] = mapped_column(ForeignKey("crawls.id"))
+    url: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(Text)
+    rejected_at: Mapped[datetime] = created_now()
+
+
+class DeadLetter(Base):
+    """A job that failed every attempt; an admin can send it back to the queue."""
+
+    __tablename__ = "dead_letters"
+    __table_args__ = (
+        UniqueConstraint("crawl_id", "url"),
+        CheckConstraint("attempts >= 1", name="attempts_positive"),
+    )
+
+    id: Mapped[int] = bigint_id()
+    crawl_id: Mapped[int] = mapped_column(ForeignKey("crawls.id"))
+    url: Mapped[str] = mapped_column(Text)
+    last_error: Mapped[str] = mapped_column(Text)
+    attempts: Mapped[int]
+    payload: Mapped[dict[str, object]] = mapped_column(JSONB)  # the task arguments to re-send
+    created_at: Mapped[datetime] = created_now()
+    retried_at: Mapped[datetime | None]
+
+
+class DocumentEvent(Base):
+    """Outbox: one row per new document version, for Phase 2 workers to pick up."""
+
+    __tablename__ = "document_events"
+    __table_args__ = (CheckConstraint(one_of("event_type", EVENT_TYPES), name="event_type"),)
+
+    id: Mapped[int] = bigint_id()
+    # Unique: a document version announces itself once, even if its job runs twice.
+    document_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("documents.id"), unique=True)
+    event_type: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = created_now()
+    processed_at: Mapped[datetime | None]
