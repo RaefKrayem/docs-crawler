@@ -38,9 +38,43 @@ jobs:
           enable-cache: true
       - run: uv sync --locked
       - run: uv run pytest --cov=docs_crawler --cov-report=term-missing
+  integration:
+    needs: lint
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg17
+        # Throwaway database that only lives for this job, so these are not secrets.
+        env:
+          POSTGRES_USER: crawler
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: docs_crawler
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U crawler -d docs_crawler"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://crawler:ci-only@127.0.0.1:5432/docs_crawler
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Migrate up, down and up again
+        run: |
+          uv run alembic upgrade head
+          uv run alembic downgrade base
+          uv run alembic upgrade head
+      - name: Check the models match the migrations
+        run: uv run alembic check
+      - run: uv run pytest -m integration
   ci-ok:
     if: always()
-    needs: [lint, typecheck, test]
+    needs: [lint, typecheck, test, integration]
     runs-on: ubuntu-latest
     steps:
       - run: |
