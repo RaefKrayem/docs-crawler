@@ -1,0 +1,11 @@
+Database migrations (Alembic). The URL comes from DATABASE_URL (environment or .env).
+
+  uv run alembic upgrade head          apply every migration
+  uv run alembic downgrade -1          undo the last one
+  uv run alembic current               show what is applied
+  uv run alembic upgrade head --sql    print the SQL instead of running it
+
+New migration: change src/docs_crawler/db/models.py, then
+  uv run alembic revision --autogenerate --rev-id 0002 -m "what changed"
+and read the generated file before committing: autogenerate is a draft.
+Never edit a migration that has already been applied somewhere; add a new one.

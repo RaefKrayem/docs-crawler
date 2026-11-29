@@ -43,7 +43,7 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF"]
  
 [tool.mypy]
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "migrations"]
 # Lets mypy see the fields of pydantic models, e.g. that Settings() may read them from the env.
 plugins = ["pydantic.mypy"]
  
