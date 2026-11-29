@@ -9,7 +9,8 @@ wheels/
 # Virtual environments
 .venv
 
-.env, .env.*
+.env
+.env.*
 !.env.example
 .coverage
 htmlcov/
@@ -19,4 +20,4 @@ htmlcov/
 node_modules/
 .idea/
 .vscode/
-data/.
+data/
