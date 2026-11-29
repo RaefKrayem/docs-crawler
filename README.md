@@ -10,6 +10,38 @@ Distributed, fault-tolerant documentation crawler (ForwardMena Phase 1).
 - uv
 - Docker Desktop
 
+## Run locally
+
+The crawler needs Postgres (with pgvector), Redis and RabbitMQ. Docker Compose starts all
+three; every setting comes from a `.env` file that git ignores.
+
+1. Create your settings file and replace every `change-me` with a real password, and the
+   `mailto:` address in `CRAWLER_USER_AGENT` with your own contact address:
+
+   ```
+   cp .env.example .env
+   ```
+
+   Use the same Postgres password in `POSTGRES_PASSWORD` and `DATABASE_URL`. If port 5432
+   is already used on your machine (for example by a local Postgres), set `POSTGRES_PORT=5433`
+   and change the port in `DATABASE_URL` to match.
+
+2. Start the services and wait until all three show `healthy`:
+
+   ```
+   docker compose up -d
+   docker compose ps
+   ```
+
+| Service  | Address                                   | Login                                  |
+|----------|-------------------------------------------|----------------------------------------|
+| Postgres | `localhost:${POSTGRES_PORT}`              | `POSTGRES_USER` / `POSTGRES_PASSWORD`  |
+| Redis    | `localhost:${REDIS_PORT}`                 | none (bound to 127.0.0.1 only)         |
+| RabbitMQ | `localhost:${RABBITMQ_PORT}`, web UI on `localhost:${RABBITMQ_UI_PORT}` | `RABBITMQ_USER` / `RABBITMQ_PASSWORD` |
+
+3. Stop them with `docker compose down`. The data stays in Docker volumes; add `-v`
+   (`docker compose down -v`) to delete it too.
+
 ## Run checks locally
 
 ```
