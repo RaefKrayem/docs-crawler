@@ -49,4 +49,7 @@ plugins = ["pydantic.mypy"]
  
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra"
+# Integration tests need the Postgres from docker compose, so plain `pytest` skips them;
+# run them with `pytest -m integration` (a later -m on the command line wins).
+addopts = "-ra -m 'not integration'"
+markers = ["integration: needs a migrated Postgres at DATABASE_URL"]

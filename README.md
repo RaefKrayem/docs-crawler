@@ -54,3 +54,11 @@ uv run ruff format --check .
 uv run mypy
 uv run pytest
 ```
+
+`uv run pytest` runs the unit tests only. The integration tests need the services from
+"Run locally" and an up-to-date schema; each test rolls back, so they leave no data behind:
+
+```
+uv run alembic upgrade head
+uv run pytest -m integration
+```
