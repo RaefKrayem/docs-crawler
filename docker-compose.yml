@@ -17,6 +17,7 @@ x-app: &app
     BROKER_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672//
     CRAWLER_USER_AGENT: ${CRAWLER_USER_AGENT:?set CRAWLER_USER_AGENT in .env}
     TESTSITE_URL: http://testsite:8000
+    TESTSITE_REQUESTS_PER_SECOND: ${TESTSITE_REQUESTS_PER_SECOND:-20}
 
 services:
   postgres:

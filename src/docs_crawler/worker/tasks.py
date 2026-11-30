@@ -46,6 +46,6 @@ def worker_deps() -> PipelineDeps:
         session_factory=create_session_factory(create_db_engine(settings.database_url)),
         frontier=Frontier.from_url(settings.redis_url),
         client=make_client(settings.crawler_user_agent),
-        configs=site_configs(settings.testsite_url),
+        configs=site_configs(settings.testsite_url, settings.testsite_requests_per_second),
         send=send_job,
     )

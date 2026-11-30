@@ -39,7 +39,8 @@ def parse_args(
 
 def main(argv: Sequence[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    configs = site_configs(get_settings().testsite_url)
+    settings = get_settings()
+    configs = site_configs(settings.testsite_url, settings.testsite_requests_per_second)
     args = parse_args(argv, configs)
     use_broker_from_settings()
     crawl_id = start_crawl(worker_deps(), configs[args.site], args.max_pages)

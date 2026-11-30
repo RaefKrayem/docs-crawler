@@ -117,7 +117,7 @@ def make_crawler(
     session_factory: sessionmaker[Session], frontier: Frontier, client: httpx2.Client
 ) -> Crawler:
     queue: deque[CrawlJob] = deque()
-    deps = PipelineDeps(session_factory, frontier, client, site_configs(BASE), queue.append)
+    deps = PipelineDeps(session_factory, frontier, client, site_configs(BASE, 1000.0), queue.append)
     return Crawler(deps, queue)
 
 
