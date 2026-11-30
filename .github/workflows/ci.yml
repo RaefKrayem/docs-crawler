@@ -88,9 +88,21 @@ jobs:
       - name: Check the models match the migrations
         run: uv run alembic check
       - run: uv run pytest -m integration
+  docker:
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Compose refuses to start without the variables .env must set; the example values
+      # are enough to build and check the image.
+      - run: cp .env.example .env
+      - run: docker compose config --quiet
+      - run: docker compose build
+      - name: The image imports the app and runs as a non-root user
+        run: docker compose run --rm --no-deps worker sh -c 'python -c "import docs_crawler" && test "$(id -u)" != 0'
   ci-ok:
     if: always()
-    needs: [lint, typecheck, test, integration]
+    needs: [lint, typecheck, test, integration, docker]
     runs-on: ubuntu-latest
     steps:
       - run: |

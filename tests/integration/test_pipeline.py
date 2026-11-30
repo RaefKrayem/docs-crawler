@@ -6,7 +6,7 @@ Everything written to Postgres is rolled back and every Redis key deleted afterw
 
 from collections import Counter, deque
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import httpx2
 import pytest
@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from docs_crawler.crawler.fetch import make_client
 from docs_crawler.crawler.frontier import Frontier
-from docs_crawler.crawler.pipeline import CrawlJob, Outcome, PipelineDeps, crawl_page
+from docs_crawler.crawler.pipeline import CrawlJob, Outcome, PipelineDeps, crawl_page, start_crawl
 from docs_crawler.crawler.sites import site_configs
 from docs_crawler.db.models import (
     Base,
@@ -29,7 +29,6 @@ from docs_crawler.db.models import (
     Link,
     RejectedDocument,
 )
-from docs_crawler.db.repository import create_crawl, record_queued
 from docs_crawler.testsite.app import ServerSettings, create_app
 
 pytestmark = pytest.mark.integration
@@ -54,12 +53,9 @@ class Crawler:
     outcomes: Counter[Outcome] = field(default_factory=Counter)
 
     def start(self, max_pages: int = 1000, seed: str = f"{BASE}/docs/1") -> int:
-        with self.deps.session_factory.begin() as session:
-            crawl_id = create_crawl(session, "full")
-            self.crawl_ids.append(crawl_id)
-            self.deps.frontier.claim(crawl_id, seed, max_pages)
-            record_queued(session, crawl_id, 1)
-        self.queue.append(CrawlJob(crawl_id, "testsite", seed, 0, max_pages))
+        config = replace(self.deps.configs["testsite"], seeds=(seed,))
+        crawl_id = start_crawl(self.deps, config, max_pages)
+        self.crawl_ids.append(crawl_id)
         return crawl_id
 
     def run(self, *, deliver_twice: bool = False) -> list[CrawlJob]:
@@ -229,13 +225,7 @@ def test_a_crash_after_saving_a_page_loses_none_of_its_links(crawler: Crawler) -
             raise CrashError
         send(job)
 
-    crawler.deps = PipelineDeps(
-        crawler.deps.session_factory,
-        crawler.deps.frontier,
-        crawler.deps.client,
-        crawler.deps.configs,
-        send_then_crash,
-    )
+    crawler.deps = replace(crawler.deps, send=send_then_crash)
     crawl_id = crawler.start()
     crawler.run()
 
@@ -321,3 +311,32 @@ def test_a_fetch_without_an_answer_becomes_a_dead_letter(
         assert_finished(crawler, crawl_id, queued=1, fetched=0, failed=1)
     finally:
         delete_redis_keys(redis_client, crawler)
+
+
+# --- starting a crawl ---
+
+
+def test_starting_a_crawl_queues_its_seed_and_counts_it(crawler: Crawler) -> None:
+    crawl_id = crawler.start(max_pages=5)
+
+    assert [job.url for job in crawler.queue] == [f"{BASE}/docs/1"]
+    assert (crawler.queue[0].depth, crawler.queue[0].max_pages) == (0, 5)
+    crawl = crawler.crawl(crawl_id)
+    assert (crawl.status, crawl.pages_queued) == ("running", 1)
+
+
+def test_a_crawl_whose_seeds_cannot_be_queued_is_marked_failed(
+    crawler: Crawler, session_factory: sessionmaker[Session]
+) -> None:
+    def broker_down(job: CrawlJob) -> None:
+        raise ConnectionRefusedError("RabbitMQ is not running")
+
+    crawler.deps = replace(crawler.deps, send=broker_down)
+    with pytest.raises(ConnectionRefusedError):
+        crawler.start()
+
+    with session_factory() as session:
+        crawl = session.execute(select(Crawl).order_by(Crawl.id.desc()).limit(1)).scalar_one()
+    crawler.crawl_ids.append(crawl.id)  # so its Redis keys are deleted
+    assert crawl.status == "failed"
+    assert crawl.finished_at is not None
