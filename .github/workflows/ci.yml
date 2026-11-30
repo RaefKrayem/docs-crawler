@@ -56,10 +56,20 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        # Same image as docker-compose.yml; no password, it only lives for this job.
+        image: redis:8.8
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       DATABASE_URL: postgresql+psycopg://crawler:ci-only@127.0.0.1:5432/docs_crawler
       # Every setting is required at startup, so the job sets them all; tests that need
-      # Redis, RabbitMQ or the testsite get those services when they arrive.
+      # RabbitMQ or the testsite get those services when they arrive.
       REDIS_URL: redis://127.0.0.1:6379/0
       BROKER_URL: amqp://guest:guest@127.0.0.1:5672//
       CRAWLER_USER_AGENT: DocsCrawler/1.0 (+https://github.com/RaefKrayem/docs-crawler)
