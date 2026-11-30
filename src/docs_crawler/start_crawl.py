@@ -13,6 +13,7 @@ from docs_crawler.config import get_settings
 from docs_crawler.crawler.pipeline import start_crawl
 from docs_crawler.crawler.sites import SiteConfig, site_configs
 from docs_crawler.processing.clean import Site
+from docs_crawler.worker.app import use_broker_from_settings
 from docs_crawler.worker.tasks import worker_deps
 
 
@@ -40,6 +41,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     configs = site_configs(get_settings().testsite_url)
     args = parse_args(argv, configs)
+    use_broker_from_settings()
     crawl_id = start_crawl(worker_deps(), configs[args.site], args.max_pages)
     print(f"Started crawl {crawl_id} of {args.site} (up to {args.max_pages} pages).")
 
