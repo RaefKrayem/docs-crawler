@@ -20,10 +20,13 @@ from docs_crawler.crawler.fetch import make_client
 from docs_crawler.crawler.frontier import Frontier
 from docs_crawler.crawler.pipeline import (
     CrawlJob,
+    DeadLetterRetryError,
     Outcome,
     PipelineDeps,
+    RetryPolicy,
     SeedBlockedError,
     crawl_page,
+    retry_dead_letter,
     start_crawl,
 )
 from docs_crawler.crawler.ratelimit import RateLimiter
@@ -44,7 +47,9 @@ from docs_crawler.testsite.app import ServerSettings, create_app
 pytestmark = pytest.mark.integration
 
 PAGES = 30
-ALL_PAGES = PAGES  # page 1 also links to /docs/hidden/1, which robots.txt keeps out
+# Page 1 also links to the two editable pages, and to /docs/hidden/1, which robots.txt
+# keeps out.
+ALL_PAGES = PAGES + 2
 BASE = "http://testserver"  # where TestClient serves the testsite
 HIDDEN = f"{BASE}/docs/hidden/1"
 UA = "DocsCrawler/1.0 (+https://github.com/RaefKrayem/docs-crawler)"
@@ -79,11 +84,13 @@ class Crawler:
         self.crawl_ids.append(crawl_id)
         return crawl_id
 
-    def run(self, *, deliver_twice: bool = False) -> list[CrawlJob]:
+    def run(self, *, deliver_twice: bool = False, sleep: bool = True) -> list[CrawlJob]:
+        """Run jobs until none is left; `sleep=False` skips waits (they are in `delays`)."""
         done: list[CrawlJob] = []
         while self.queue:
             job, delay = self.queue.popleft()
-            time.sleep(delay)  # like a Celery countdown
+            if sleep:
+                time.sleep(delay)  # like a Celery countdown
             try:
                 self.outcomes[crawl_page(job, self.deps).outcome] += 1
             except CrashError:
@@ -328,33 +335,6 @@ def test_a_page_without_content_is_rejected_with_its_reason(
         delete_redis_keys(redis_client, crawler)
 
 
-def test_a_fetch_without_an_answer_becomes_a_dead_letter(
-    session_factory: sessionmaker[Session], redis_client: Redis
-) -> None:
-    def refuse(request: httpx2.Request) -> httpx2.Response:
-        if request.url.path == "/robots.txt":
-            return httpx2.Response(404)
-        raise httpx2.ConnectError("connection refused")
-
-    client = make_client(UA, httpx2.MockTransport(refuse))
-    crawler = make_crawler(session_factory, redis_client, client)
-    try:
-        crawl_id = crawler.start()
-        crawler.run(deliver_twice=True)
-
-        assert crawler.outcomes == Counter({Outcome.FETCH_FAILED: 1, Outcome.DUPLICATE: 1})
-        with session_factory() as session:
-            letter = session.execute(
-                select(DeadLetter).where(DeadLetter.crawl_id == crawl_id)
-            ).scalar_one()
-        assert letter.attempts == 1
-        assert letter.last_error.startswith("ConnectionError")
-        assert letter.payload["url"] == f"{BASE}/docs/1"
-        assert_finished(crawler, crawl_id, queued=1, fetched=0, failed=1)
-    finally:
-        delete_redis_keys(redis_client, crawler)
-
-
 # --- starting a crawl ---
 
 
@@ -397,7 +377,7 @@ def test_a_page_robots_txt_disallows_is_never_fetched(crawler: Crawler) -> None:
         ).scalar_one()
     assert hidden == 0
     assert not crawler.deps.frontier.is_done(crawl_id, HIDDEN)  # never even queued
-    assert_finished(crawler, crawl_id, queued=PAGES, fetched=PAGES, failed=0)
+    assert_finished(crawler, crawl_id, queued=ALL_PAGES, fetched=ALL_PAGES, failed=0)
 
 
 def test_a_seed_robots_txt_disallows_starts_no_crawl(
@@ -434,3 +414,155 @@ def test_a_slow_site_sends_jobs_back_to_wait_instead_of_rushing(
         assert_finished(crawler, crawl_id, queued=2, fetched=2, failed=0)
     finally:
         delete_redis_keys(redis_client, crawler)
+
+
+# --- retries and dead letters ---
+
+
+def dead_letter(session_factory: sessionmaker[Session], crawl_id: int) -> DeadLetter:
+    with session_factory() as session:
+        return session.execute(
+            select(DeadLetter).where(DeadLetter.crawl_id == crawl_id)
+        ).scalar_one()
+
+
+def test_a_flaky_page_is_retried_and_saved_on_the_third_attempt(crawler: Crawler) -> None:
+    crawl_id = crawler.start(seed=f"{BASE}/flaky/twice?fail=2")
+    crawler.run(sleep=False)
+
+    assert crawler.outcomes == Counter({Outcome.RETRY: 2, Outcome.SAVED: 1})
+    first, second = crawler.delays
+    assert 0 <= first <= 2  # each window doubles: up to 2 s, then up to 4 s
+    assert 0 <= second <= 4
+    assert crawler.query(Fetch, crawl_id) == 1  # only the answer that worked is kept
+    assert_finished(crawler, crawl_id, queued=1, fetched=1, failed=0)
+
+
+def test_a_retry_never_comes_sooner_than_retry_after(crawler: Crawler) -> None:
+    crawl_id = crawler.start(seed=f"{BASE}/flaky/slow-down?fail=2&retry_after=5&status=429")
+    crawler.run(sleep=False)
+
+    assert crawler.outcomes == Counter({Outcome.RETRY: 2, Outcome.SAVED: 1})
+    assert len(crawler.delays) == 2
+    assert all(delay >= 5 for delay in crawler.delays)
+    assert_finished(crawler, crawl_id, queued=1, fetched=1, failed=0)
+
+
+def test_a_url_that_always_fails_ends_as_one_dead_letter(
+    crawler: Crawler, session_factory: sessionmaker[Session]
+) -> None:
+    crawl_id = crawler.start(seed=f"{BASE}/status/503")
+    [last_job] = crawler.run(sleep=False)[-1:]
+
+    assert crawler.outcomes == Counter({Outcome.RETRY: 3, Outcome.DEAD_LETTER: 1})
+    letter = dead_letter(session_factory, crawl_id)
+    assert (letter.attempts, letter.last_error) == (4, "HTTP 503")
+    assert letter.payload["attempt"] == 0  # an admin retry starts with fresh attempts
+    assert crawler.query(Fetch, crawl_id) == 0
+    assert_finished(crawler, crawl_id, queued=1, fetched=0, failed=1)
+
+    crawler.queue.append((last_job, 0))  # the broker delivers the last attempt again
+    crawler.run(sleep=False)
+    assert crawler.outcomes[Outcome.DUPLICATE] == 1
+    assert_finished(crawler, crawl_id, queued=1, fetched=0, failed=1)  # counted once
+
+
+def test_a_site_asking_to_wait_too_long_is_dead_lettered_at_once(
+    crawler: Crawler, session_factory: sessionmaker[Session]
+) -> None:
+    crawl_id = crawler.start(seed=f"{BASE}/status/429?retry_after=3600")
+    crawler.run(sleep=False)
+
+    assert crawler.outcomes == Counter({Outcome.DEAD_LETTER: 1})
+    letter = dead_letter(session_factory, crawl_id)
+    assert letter.attempts == 1
+    assert "Retry-After 3600 s is over 600 s" in letter.last_error
+
+
+@pytest.mark.parametrize(
+    ("error", "outcomes", "attempts"),
+    [
+        pytest.param(
+            httpx2.ConnectError("connection refused"),
+            Counter({Outcome.RETRY: 3, Outcome.DEAD_LETTER: 1}),
+            4,
+            id="refused-is-retried",
+        ),
+        pytest.param(
+            httpx2.UnsupportedProtocol("ftp"),
+            Counter({Outcome.DEAD_LETTER: 1}),
+            1,
+            id="permanent-error-is-not",
+        ),
+    ],
+)
+def test_a_fetch_without_an_answer(
+    session_factory: sessionmaker[Session],
+    redis_client: Redis,
+    error: Exception,
+    outcomes: Counter[Outcome],
+    attempts: int,
+) -> None:
+    def fail(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/robots.txt":
+            return httpx2.Response(404)
+        raise error
+
+    client = make_client(UA, httpx2.MockTransport(fail))
+    crawler = make_crawler(session_factory, redis_client, client)
+    try:
+        crawl_id = crawler.start()
+        crawler.run(sleep=False)
+
+        assert crawler.outcomes == outcomes
+        letter = dead_letter(session_factory, crawl_id)
+        assert letter.attempts == attempts
+        assert letter.last_error.startswith(type(error).__name__ if attempts == 1 else "Conn")
+        assert letter.payload["url"] == f"{BASE}/docs/1"
+        assert_finished(crawler, crawl_id, queued=1, fetched=0, failed=1)
+    finally:
+        delete_redis_keys(redis_client, crawler)
+
+
+def test_the_number_of_attempts_comes_from_the_policy(crawler: Crawler) -> None:
+    crawler.deps = replace(crawler.deps, retry=RetryPolicy(max_attempts=2))
+    crawler.start(seed=f"{BASE}/status/503")
+    crawler.run(sleep=False)
+    assert crawler.outcomes == Counter({Outcome.RETRY: 1, Outcome.DEAD_LETTER: 1})
+
+
+# --- an admin sends a dead letter back ---
+
+
+def test_an_admin_retry_gives_a_dead_letter_fresh_attempts(
+    crawler: Crawler, session_factory: sessionmaker[Session]
+) -> None:
+    # 9 failures: attempts 1-4 fail, after a retry 5-8 fail, after a second retry 9
+    # fails and 10 works.
+    crawl_id = crawler.start(seed=f"{BASE}/flaky/stubborn?fail=9")
+    crawler.run(sleep=False)
+    letter_id = dead_letter(session_factory, crawl_id).id
+    assert_finished(crawler, crawl_id, queued=1, fetched=0, failed=1)
+
+    retry_dead_letter(crawler.deps, letter_id)
+    crawl = crawler.crawl(crawl_id)
+    assert (crawl.status, crawl.finished_at, crawl.pages_failed) == ("running", None, 0)
+    with pytest.raises(DeadLetterRetryError, match="already sent back"):
+        retry_dead_letter(crawler.deps, letter_id)  # one retry at a time
+
+    crawler.run(sleep=False)  # fails 4 more times: the same dead letter, counted again
+    letter = dead_letter(session_factory, crawl_id)
+    assert (letter.id, letter.attempts, letter.retried_at) == (letter_id, 8, None)
+    assert_finished(crawler, crawl_id, queued=1, fetched=0, failed=1)
+
+    retry_dead_letter(crawler.deps, letter_id)
+    crawler.run(sleep=False)  # fails once more, then works
+
+    assert crawler.query(Document, crawl_id) == 1
+    assert dead_letter(session_factory, crawl_id).retried_at is not None
+    assert_finished(crawler, crawl_id, queued=1, fetched=1, failed=0)
+
+
+def test_retrying_a_dead_letter_that_does_not_exist_fails(crawler: Crawler) -> None:
+    with pytest.raises(DeadLetterRetryError, match="no dead letter -1"):
+        retry_dead_letter(crawler.deps, -1)

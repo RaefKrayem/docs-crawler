@@ -11,20 +11,28 @@
 5. Mark the URL done; when nothing is left, mark the crawl finished.
 
 Steps 4 and 5 come after the commit, so a crash leaves the job to be run again; the
-re-run repeats them safely (see `_queue_children`). A failed fetch is final for now;
-retries with backoff come next.
+re-run repeats them safely (see `_queue_children`).
+
+A fetch that fails for a reason that may pass (429, 5xx, a timeout, a refused connection)
+saves nothing and sends the job back to the queue to try again after a growing, random
+wait, never shorter than the site's Retry-After. After the last attempt, or at once for a
+failure that will not pass, the URL becomes a dead letter an admin can retry.
 """
 
 import logging
+import random
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, datetime
 from enum import StrEnum
 from urllib.parse import urlsplit
 
 import httpx2
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.orm import Session, sessionmaker
 
+from docs_crawler.crawler import retry
 from docs_crawler.crawler.fetch import FetchResult, fetch
 from docs_crawler.crawler.frontier import Claim, Frontier
 from docs_crawler.crawler.links import Link, extract_links
@@ -37,8 +45,10 @@ from docs_crawler.db.repository import (
     create_crawl,
     fail_crawl,
     finish_crawl,
+    get_dead_letter_for_update,
     get_fetch,
     record_queued,
+    reopen_crawl,
     save_dead_letter,
     save_document,
     save_fetch,
@@ -64,6 +74,10 @@ class SeedBlockedError(ValueError):
     """robots.txt does not allow a crawl's seed; the crawl is not started."""
 
 
+class DeadLetterRetryError(ValueError):
+    """A dead letter cannot be sent back: it does not exist, or it was already sent."""
+
+
 @dataclass(frozen=True)
 class CrawlJob:
     """One queued URL. Every field is JSON-safe, because it travels through the queue."""
@@ -73,6 +87,20 @@ class CrawlJob:
     url: str  # canonical
     depth: int  # links away from a seed
     max_pages: int  # the crawl's page cap; children inherit it
+    attempt: int = 0  # fetches of this URL already tried in this crawl and failed
+
+
+@dataclass(frozen=True)
+class RetryPolicy:
+    """How often, and how patiently, a failed fetch is tried again."""
+
+    max_attempts: int = 4
+    base_seconds: float = 2.0  # the first wait is up to this; each next window doubles
+    cap_seconds: float = 60.0  # our own waits never grow past this
+    # RabbitMQ drops a worker that holds an unacknowledged message for 30 minutes, and a
+    # delayed job is held unacknowledged; a longer Retry-After is dead-lettered instead.
+    max_retry_after_seconds: float = 600.0
+    rng: random.Random = field(default_factory=random.Random, compare=False)
 
 
 @dataclass(frozen=True)
@@ -87,6 +115,11 @@ class PipelineDeps:
     robots: RobotsCache
     limiter: RateLimiter
     user_agent: str  # the name robots.txt rules are matched against
+    retry: RetryPolicy = field(default_factory=RetryPolicy)
+
+
+# Checks a job read back from JSON (a dead letter's payload) before it is sent again.
+_JOB = TypeAdapter(CrawlJob)
 
 
 class Outcome(StrEnum):
@@ -94,8 +127,9 @@ class Outcome(StrEnum):
     KNOWN = "known"  # its document was already stored by an earlier crawl
     REJECTED = "rejected"  # cleaned content failed validation
     NOT_HTML = "not-html"  # a 2xx answer that is not an HTML page
-    HTTP_ERROR = "http-error"  # an answer, but not a 2xx one
-    FETCH_FAILED = "fetch-failed"  # no usable answer; stored as a dead letter
+    HTTP_ERROR = "http-error"  # an answer that is final but not a 2xx one (e.g. 404)
+    RETRY = "retry"  # failed for now: the job went back to the queue to try again later
+    DEAD_LETTER = "dead-letter"  # gave up: stored as a dead letter an admin can retry
     RERUN = "rerun"  # this crawl had already saved the page; only steps 4-5 ran again
     RATE_LIMITED = "rate-limited"  # no token yet: the job went back to the queue to wait
     DUPLICATE = "duplicate"  # the URL was already done in this crawl; nothing ran
@@ -137,6 +171,35 @@ def start_crawl(deps: PipelineDeps, config: SiteConfig, max_pages: int) -> int:
     return crawl_id
 
 
+def retry_dead_letter(deps: PipelineDeps, dead_letter_id: int) -> CrawlJob:
+    """Send a dead letter's job back to the queue for a fresh set of attempts (R38).
+
+    The crawl gets the URL back: one failure less, running again (even if it had
+    finished), and the URL no longer done, so the crawl finishes only after this job.
+    If it fails again, the same dead letter is updated and counted again.
+    """
+    with deps.session_factory.begin() as session:
+        letter = get_dead_letter_for_update(session, dead_letter_id)
+        if letter is None:
+            raise DeadLetterRetryError(f"there is no dead letter {dead_letter_id}")
+        if letter.retried_at is not None:
+            raise DeadLetterRetryError(
+                f"dead letter {dead_letter_id} was already sent back at {letter.retried_at}"
+            )
+        try:
+            job = replace(_JOB.validate_python(letter.payload), attempt=0)
+        except ValidationError as error:
+            raise DeadLetterRetryError(f"dead letter {dead_letter_id}: bad job: {error}") from error
+        letter.retried_at = datetime.now(UTC)
+        reopen_crawl(session, letter.crawl_id)
+    deps.frontier.reopen(job.crawl_id, job.url)
+    deps.send(job, 0)
+    logger.info(
+        "crawl=%s url=%s sent back from dead letter %s", job.crawl_id, job.url, dead_letter_id
+    )
+    return job
+
+
 def crawl_page(job: CrawlJob, deps: PipelineDeps) -> PageResult:
     """Run the five steps for one URL; safe to run again for the same job."""
     if deps.frontier.is_done(job.crawl_id, job.url):
@@ -161,7 +224,14 @@ def crawl_page(job: CrawlJob, deps: PipelineDeps) -> PageResult:
     try:
         answer = fetch(deps.client, job.url)
     except FETCH_ERRORS as error:
-        return _fetch_failed(job, deps, error)
+        reason = f"{type(error).__name__}: {error}"
+        if retry.classify(None, error) is retry.Outcome.RETRY:
+            return _retry_later(job, deps, reason, retry_after=None)
+        return _dead_letter(job, deps, reason, attempts=job.attempt + 1)
+
+    if retry.classify(answer.status, None) is retry.Outcome.RETRY:
+        retry_after = retry.parse_retry_after(answer.retry_after, answer.fetched_at)
+        return _retry_later(job, deps, f"HTTP {answer.status}", retry_after=retry_after)
 
     links = _links(job, answer.html, answer.final_url)
     with deps.session_factory.begin() as session:
@@ -210,20 +280,63 @@ def _reject(session: Session, job: CrawlJob, reason: str) -> Outcome:
     return Outcome.REJECTED
 
 
-def _fetch_failed(job: CrawlJob, deps: PipelineDeps, error: Exception) -> PageResult:
-    """Store the failure as a dead letter (counted once, however often the job runs)."""
+def _retry_later(
+    job: CrawlJob, deps: PipelineDeps, reason: str, *, retry_after: float | None
+) -> PageResult:
+    """Send the job back to try again after a wait, or dead-letter it when out of tries.
+
+    Nothing is saved for the failed attempt: the crawl keeps one answer per page, and it
+    must be the one that finally worked. The URL stays claimed and not done, so the crawl
+    is not finished while a retry is waiting.
+    """
+    policy = deps.retry
+    attempts = job.attempt + 1
+    if retry_after is not None and retry_after > policy.max_retry_after_seconds:
+        too_long = f"Retry-After {retry_after:.0f} s is over {policy.max_retry_after_seconds:.0f} s"
+        return _dead_letter(job, deps, f"{reason}; {too_long}", attempts=attempts)
+    if retry.should_dead_letter(attempts, policy.max_attempts):
+        return _dead_letter(job, deps, reason, attempts=attempts)
+    delay = retry.next_delay(
+        attempts,
+        retry_after,
+        base=policy.base_seconds,
+        cap=policy.cap_seconds,
+        rng=policy.rng,
+    )
+    deps.send(replace(job, attempt=attempts), delay)
+    logger.warning(
+        "crawl=%s url=%s %s: attempt %s of %s failed, trying again in %.1f s",
+        job.crawl_id,
+        job.url,
+        reason,
+        attempts,
+        policy.max_attempts,
+        delay,
+    )
+    return _log(job, PageResult(Outcome.RETRY))
+
+
+def _dead_letter(job: CrawlJob, deps: PipelineDeps, reason: str, *, attempts: int) -> PageResult:
+    """Give up on the URL: store it as a dead letter, counted as failed once."""
     with deps.session_factory.begin() as session:
-        first_time = save_dead_letter(
+        stored = save_dead_letter(
             session,
             crawl_id=job.crawl_id,
             url=job.url,
-            error=f"{type(error).__name__}: {error}",
-            attempts=1,
-            payload=asdict(job),
+            error=reason,
+            attempts=attempts,
+            payload=asdict(replace(job, attempt=0)),  # an admin retry starts afresh
         )
-        if first_time:
+        if stored:
             count_fetch(session, job.crawl_id, ok=False)
-    return _finish(job, deps, Outcome.FETCH_FAILED, None, [], rerun=False)
+    logger.warning(
+        "crawl=%s url=%s dead-lettered after %s attempt(s): %s",
+        job.crawl_id,
+        job.url,
+        attempts,
+        reason,
+    )
+    return _finish(job, deps, Outcome.DEAD_LETTER, None, [], rerun=False)
 
 
 def _links(job: CrawlJob, html: str | None, final_url: str) -> list[Link]:

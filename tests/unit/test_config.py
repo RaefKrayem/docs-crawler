@@ -20,7 +20,7 @@ VALID = {
 def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
     """Run each test in an empty folder with no settings, so the real .env is never read."""
     monkeypatch.chdir(tmp_path)
-    for name in [*VALID, "TESTSITE_REQUESTS_PER_SECOND"]:
+    for name in [*VALID, "TESTSITE_REQUESTS_PER_SECOND", "CRAWLER_MAX_ATTEMPTS"]:
         monkeypatch.delenv(name, raising=False)
     get_settings.cache_clear()
     yield
@@ -133,4 +133,15 @@ def test_the_testsite_speed_has_a_fast_default_and_can_be_set(
 def test_a_testsite_speed_of_zero_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TESTSITE_REQUESTS_PER_SECOND", "0")
     with pytest.raises(SettingsError, match="TESTSITE_REQUESTS_PER_SECOND"):
+        get_settings()
+
+
+@pytest.mark.usefixtures("valid_env")
+def test_max_attempts_defaults_to_four_and_must_be_positive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert get_settings().crawler_max_attempts == 4
+    get_settings.cache_clear()
+    monkeypatch.setenv("CRAWLER_MAX_ATTEMPTS", "0")
+    with pytest.raises(SettingsError, match="CRAWLER_MAX_ATTEMPTS"):
         get_settings()

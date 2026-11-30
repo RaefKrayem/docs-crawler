@@ -156,16 +156,46 @@ def save_dead_letter(
     attempts: int,
     payload: Mapping[str, object],
 ) -> bool:
-    """Store a job that gave up; return False if this crawl already has one for the URL."""
-    inserted = session.execute(
-        insert(DeadLetter)
-        .values(
-            crawl_id=crawl_id, url=url, last_error=error, attempts=attempts, payload=dict(payload)
-        )
-        .on_conflict_do_nothing(index_elements=[DeadLetter.crawl_id, DeadLetter.url])
-        .returning(DeadLetter.id)
+    """Store a job that gave up; return True if this is a new failure to count.
+
+    A new failure is a first dead letter for this crawl and URL, or one an admin sent back
+    (`retried_at` set) failing again: then the row is updated, its attempts added up and
+    `retried_at` cleared. Any other conflict is a copy of a job that already gave up, so
+    nothing changes and False keeps it from being counted twice.
+    """
+    statement = insert(DeadLetter).values(
+        crawl_id=crawl_id, url=url, last_error=error, attempts=attempts, payload=dict(payload)
+    )
+    stored = session.execute(
+        statement.on_conflict_do_update(
+            index_elements=[DeadLetter.crawl_id, DeadLetter.url],
+            set_={
+                "last_error": statement.excluded.last_error,
+                "attempts": DeadLetter.attempts + statement.excluded.attempts,
+                "retried_at": None,
+            },
+            where=DeadLetter.retried_at.is_not(None),
+        ).returning(DeadLetter.id)
     ).scalar_one_or_none()
-    return inserted is not None
+    return stored is not None
+
+
+def get_dead_letter_for_update(session: Session, dead_letter_id: int) -> DeadLetter | None:
+    """Return the dead letter, locked until the transaction ends (two admins, one retry)."""
+    return session.get(DeadLetter, dead_letter_id, with_for_update=True)
+
+
+def reopen_crawl(session: Session, crawl_id: int) -> None:
+    """Take one failure off a crawl and keep it running until its retried job ends."""
+    session.execute(
+        update(Crawl)
+        .where(Crawl.id == crawl_id)
+        .values(
+            status="running",
+            finished_at=None,
+            pages_failed=func.greatest(Crawl.pages_failed - 1, 0),
+        )
+    )
 
 
 def count_fetch(session: Session, crawl_id: int, *, ok: bool) -> None:

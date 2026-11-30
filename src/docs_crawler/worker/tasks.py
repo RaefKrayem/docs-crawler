@@ -5,11 +5,14 @@ from functools import cache
 from typing import TypeIs, get_args
 
 from redis import Redis
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
+from sqlalchemy.exc import OperationalError
 
 from docs_crawler.config import get_settings
 from docs_crawler.crawler.fetch import make_client
 from docs_crawler.crawler.frontier import Frontier
-from docs_crawler.crawler.pipeline import CrawlJob, PipelineDeps, crawl_page
+from docs_crawler.crawler.pipeline import CrawlJob, PipelineDeps, RetryPolicy, crawl_page
 from docs_crawler.crawler.ratelimit import RateLimiter
 from docs_crawler.crawler.robots_cache import RobotsCache
 from docs_crawler.crawler.sites import site_configs
@@ -20,12 +23,27 @@ from docs_crawler.worker.app import app
 TASK_NAME = "docs_crawler.crawl_page"
 
 
-@app.task(name=TASK_NAME)
-def crawl_page_task(crawl_id: int, site: str, url: str, depth: int, max_pages: int) -> str:
+# Errors that mean Postgres or Redis is unreachable for now. Celery runs the job again
+# later, with growing waits, instead of losing it: the crawl pauses during an outage and
+# goes on afterwards. Safe because a job that runs again changes nothing it already did.
+INFRA_ERRORS = (OperationalError, RedisConnectionError, RedisTimeoutError)
+
+
+@app.task(
+    name=TASK_NAME,
+    autoretry_for=INFRA_ERRORS,
+    retry_backoff=True,  # 1 s, 2 s, 4 s, ... between tries
+    retry_backoff_max=300,
+    retry_jitter=True,
+    max_retries=None,  # keep trying for as long as the outage lasts
+)
+def crawl_page_task(
+    crawl_id: int, site: str, url: str, depth: int, max_pages: int, attempt: int = 0
+) -> str:
     """Crawl one URL; the arguments are a CrawlJob, flattened to JSON by `send_job`."""
     if not is_site(site):
         raise ValueError(f"unknown site {site!r} in a crawl job")
-    job = CrawlJob(crawl_id, site, url, depth, max_pages)
+    job = CrawlJob(crawl_id, site, url, depth, max_pages, attempt)
     return str(crawl_page(job, worker_deps()).outcome)
 
 
@@ -61,4 +79,5 @@ def worker_deps() -> PipelineDeps:
         robots=RobotsCache(redis, client, limiter),
         limiter=limiter,
         user_agent=settings.crawler_user_agent,
+        retry=RetryPolicy(max_attempts=settings.crawler_max_attempts),
     )

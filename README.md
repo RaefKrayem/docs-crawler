@@ -118,6 +118,42 @@ SELECT date_trunc('second', fetched_at) AS second, count(*) FROM fetches
 WHERE crawl_id = 7 GROUP BY 1 ORDER BY 2 DESC LIMIT 5;
 ```
 
+## Retries and the dead-letter queue
+
+A fetch that fails for a reason that may pass (429, a 5xx error, a timeout, a refused
+connection) saves nothing and is tried again later: the job goes back to the queue with
+a random wait that grows with each attempt (up to 2 s, then up to 4 s, ... at most 60 s),
+and never shorter than the `Retry-After` the site sent. After `CRAWLER_MAX_ATTEMPTS`
+attempts (default 4), or at once for an error that will not pass (or a site asking to
+wait more than 10 minutes), the URL becomes a **dead letter**: a row in `dead_letters`
+with the URL, the last error and the number of attempts.
+
+```sql
+SELECT id, crawl_id, url, attempts, last_error, retried_at FROM dead_letters ORDER BY id DESC;
+```
+
+An admin sends one back for a fresh set of attempts; its crawl runs again until it ends:
+
+```
+docker compose exec worker python -m docs_crawler.retry_dead_letter 3
+```
+
+If Postgres or Redis is down, the workers keep retrying their jobs with growing waits
+and the crawl goes on when it is back: nothing is lost (`docker compose stop postgres`
+in the middle of a crawl shows it).
+
+Try each case on the test site with `--seed` (the flaky keys count calls, so use a new
+key each time):
+
+```
+# never answers: 4 timeouts of 30 s, then a dead letter
+docker compose exec worker python -m docs_crawler.start_crawl testsite --seed http://testsite:8000/hang
+# 429 twice with Retry-After: 5, then works: each retry waits 5 s
+docker compose exec worker python -m docs_crawler.start_crawl testsite --seed "http://testsite:8000/flaky/a1?fail=2&retry_after=5&status=429"
+# 9 failures: a dead letter, which works after two admin retries
+docker compose exec worker python -m docs_crawler.start_crawl testsite --seed "http://testsite:8000/flaky/b1?fail=9"
+```
+
 ## Crash demo: kill a worker mid-crawl
 
 A worker confirms a job to RabbitMQ only after finishing it, so the job of a worker that

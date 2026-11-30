@@ -115,7 +115,16 @@ def test_flaky_counts_each_key_separately(client: TestClient) -> None:
 
 
 @pytest.mark.parametrize(
-    "path", ["/slow/61", "/slow/-1", "/status/99", "/status/600", "/docs/0", "/flaky/Bad_Key"]
+    "path",
+    [
+        "/slow/61",
+        "/slow/-1",
+        "/status/99",
+        "/status/600",
+        "/docs/0",
+        "/flaky/Bad_Key",
+        "/flaky/ok?status=200",
+    ],
 )
 def test_out_of_range_input_is_refused(client: TestClient, path: str) -> None:
     assert client.get(path).status_code == 422
@@ -155,3 +164,32 @@ def test_an_edit_changes_the_text_and_the_etag(client: TestClient) -> None:
 
 def test_an_empty_edit_is_refused(client: TestClient) -> None:
     assert client.put("/editable/intro", content="  ").status_code == 422
+
+
+# --- added for retries and versions ---
+
+
+def test_flaky_can_fail_with_429_and_retry_after(client: TestClient) -> None:
+    params = {"fail": 2, "status": 429, "retry_after": 5}
+    answers = [client.get("/flaky/limits", params=params) for _ in range(3)]
+
+    assert [answer.status_code for answer in answers] == [429, 429, 200]
+    assert [answer.headers.get("Retry-After") for answer in answers] == ["5", "5", None]
+
+
+def test_a_deleted_editable_page_is_gone_until_it_is_put_back(client: TestClient) -> None:
+    assert client.delete("/editable/changelog").status_code == 204
+    assert client.get("/editable/changelog").status_code == 410
+
+    client.put("/editable/changelog", content="Back again.")
+
+    back = client.get("/editable/changelog")
+    assert back.status_code == 200
+    assert "Back again." in back.text
+
+
+def test_page_one_links_to_the_editable_pages(client: TestClient) -> None:
+    links = extract_links(get_html(client, "/docs/1"), f"{BASE}/docs/1", "testsite")
+    targets = [link.target_url for link in links]
+    assert f"{BASE}/editable/intro" in targets
+    assert f"{BASE}/editable/changelog" in targets

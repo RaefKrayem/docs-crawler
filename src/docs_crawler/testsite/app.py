@@ -25,6 +25,8 @@ TOPICS = ("asyncio", "json", "pathlib", "logging", "typing", "sqlite3", "datetim
 MAX_SLOW_SECONDS = 60
 HANG_SECONDS = 300
 MAX_EDIT_CHARS = 10_000
+# Editable pages that page 1 links to, so a normal crawl includes pages that can change.
+EDITABLE_LINKS = ("intro", "changelog")
 Slug = Annotated[str, Path(pattern=r"^[a-z0-9-]{1,50}$")]
 
 
@@ -53,6 +55,7 @@ class ServerState:
     started_at: datetime
     flaky_calls: dict[str, int] = field(default_factory=dict)
     editable: dict[str, EditablePage] = field(default_factory=dict)
+    deleted: set[str] = field(default_factory=set)  # editable pages that answer 410 Gone
 
 
 def create_app(settings: ServerSettings | None = None) -> FastAPI:
@@ -101,11 +104,20 @@ def create_app(settings: ServerSettings | None = None) -> FastAPI:
         return PlainTextResponse(body, status_code=code, headers=headers)
 
     @app.get("/flaky/{key}", response_class=HTMLResponse)
-    async def flaky(key: Slug, fail: Annotated[int, Query(ge=0)] = 2) -> Response:
+    async def flaky(
+        key: Slug,
+        fail: Annotated[int, Query(ge=0)] = 2,
+        status: Annotated[int, Query(ge=400, le=599)] = 503,
+        retry_after: Annotated[int | None, Query(ge=0)] = None,
+    ) -> Response:
+        """The first `fail` calls for `key` answer `status` (with Retry-After if given)."""
         calls = state.flaky_calls.get(key, 0) + 1
         state.flaky_calls[key] = calls
         if calls <= fail:
-            return PlainTextResponse(f"failure {calls} of {fail}", status_code=503)
+            headers = {"Retry-After": str(retry_after)} if retry_after is not None else None
+            return PlainTextResponse(
+                f"failure {calls} of {fail}", status_code=status, headers=headers
+            )
         return HTMLResponse(page_html(f"Flaky page {key}", f"<p>Worked on call {calls}.</p>"))
 
     @app.get("/hang", response_class=HTMLResponse)
@@ -115,6 +127,8 @@ def create_app(settings: ServerSettings | None = None) -> FastAPI:
 
     @app.get("/editable/{slug}")
     async def read_editable(slug: Slug, request: Request) -> Response:
+        if slug in state.deleted:
+            return PlainTextResponse(f"{slug} was deleted", status_code=410)
         page = state.editable.get(slug) or EditablePage(
             text=f"Original text of {slug}.", modified_at=state.started_at
         )
@@ -134,6 +148,12 @@ def create_app(settings: ServerSettings | None = None) -> FastAPI:
             raise HTTPException(422, f"send 1 to {MAX_EDIT_CHARS} characters of plain text")
         now = datetime.now(UTC).replace(microsecond=0)
         state.editable[slug] = EditablePage(text=text, modified_at=now)
+        state.deleted.discard(slug)  # putting a deleted page back brings it back
+
+    @app.delete("/editable/{slug}", status_code=204)
+    async def delete_editable(slug: Slug) -> None:
+        """Make the page answer 410 Gone, until it is PUT again."""
+        state.deleted.add(slug)
 
     return app
 
@@ -174,6 +194,11 @@ def docs_page_html(n: int, pages: int) -> str:
         )
     if n == 1:
         body.append('<p>Do not crawl <a href="/docs/hidden/1">the hidden page</a>.</p>')
+        body.append(
+            "<p>Pages that change: "
+            + ", ".join(f'<a href="/editable/{slug}">{slug}</a>' for slug in EDITABLE_LINKS)
+            + ".</p>"
+        )
     body.append(f'<p>See also <a href="/docs/{see_also}">page {see_also}</a>.</p>')
     pager = []
     if n > 1:

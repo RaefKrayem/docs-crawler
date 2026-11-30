@@ -174,3 +174,24 @@ def test_a_failed_url_is_dead_lettered_once_per_crawl(session: Session) -> None:
     assert (first, again) == (True, False)
     row = session.execute(select(DeadLetter).where(DeadLetter.crawl_id == crawl_id)).scalar_one()
     assert (row.url, row.last_error, row.attempts, row.payload) == (url, "timed out", 1, payload)
+
+
+def test_a_url_failing_again_after_an_admin_retry_is_counted_again(session: Session) -> None:
+    crawl_id = create_crawl(session, "full")
+    url = "http://testsite:8000/flaky/x"
+
+    def fail(error: str) -> bool:
+        return save_dead_letter(
+            session, crawl_id=crawl_id, url=url, error=error, attempts=4, payload={"url": url}
+        )
+
+    assert fail("HTTP 503") is True
+    row = session.execute(select(DeadLetter).where(DeadLetter.crawl_id == crawl_id)).scalar_one()
+    row.retried_at = FETCHED_AT  # an admin sent it back
+    session.flush()
+
+    assert fail("HTTP 502") is True  # a new failure after the retry
+    assert fail("HTTP 502") is False  # a copy of that same failure
+    session.expire_all()
+    again = session.execute(select(DeadLetter).where(DeadLetter.crawl_id == crawl_id)).scalar_one()
+    assert (again.attempts, again.last_error, again.retried_at) == (8, "HTTP 502", None)

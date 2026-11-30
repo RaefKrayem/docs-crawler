@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     # The crawler's speed on the testsite, shared by all workers. High by default so tests
     # and the benchmark are fast; the politeness demo sets 1.
     testsite_requests_per_second: float = Field(default=20.0, gt=0)
+    # Tries per URL before it becomes a dead letter (429, 5xx, timeouts, refused).
+    crawler_max_attempts: int = Field(default=4, ge=1)
 
     @field_validator("database_url")
     @classmethod
