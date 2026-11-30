@@ -1,0 +1,247 @@
+"""Crawl one page from start to finish; a worker runs this once per queued URL.
+
+1. Skip the job if this URL is already done in this crawl (a duplicate message).
+2. Fetch the page, unless this crawl already saved an answer for it: then the job is a
+   re-run after a crash, and the saved raw HTML is used instead of fetching again.
+3. In ONE transaction: the answer, the document (or the reason it was rejected), its
+   links, the Phase 2 outbox event and the crawl's counters. Either all are saved or none.
+4. Queue the page's in-scope links that no worker has queued yet.
+5. Mark the URL done; when nothing is left, mark the crawl finished.
+
+Steps 4 and 5 come after the commit, so a crash leaves the job to be run again; the
+re-run repeats them safely (see `_queue_children`). Retries with backoff, robots.txt and
+the rate limit join this flow in the next task list; for now a failed fetch is final.
+"""
+
+import logging
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass
+from enum import StrEnum
+
+import httpx2
+from sqlalchemy.orm import Session, sessionmaker
+
+from docs_crawler.crawler.fetch import FetchResult, fetch
+from docs_crawler.crawler.frontier import Claim, Frontier
+from docs_crawler.crawler.links import Link, extract_links
+from docs_crawler.crawler.sites import SiteConfig, in_scope
+from docs_crawler.db.repository import (
+    add_document_event,
+    count_fetch,
+    finish_crawl,
+    get_fetch,
+    record_queued,
+    save_dead_letter,
+    save_document,
+    save_fetch,
+    save_links,
+    save_rejection,
+    upsert_page,
+)
+from docs_crawler.processing.clean import ContentNotFoundError, Site, clean_html
+from docs_crawler.processing.hashing import content_hash
+from docs_crawler.processing.schema import Rejection, build_document
+
+logger = logging.getLogger(__name__)
+
+# Everything `fetch` raises when no usable answer came back: network errors (OSError),
+# pages too large or redirected to a bad URL (ValueError), and redirect loops (httpx2).
+FETCH_ERRORS = (OSError, ValueError, httpx2.HTTPError)
+
+
+@dataclass(frozen=True)
+class CrawlJob:
+    """One queued URL. Every field is JSON-safe, because it travels through the queue."""
+
+    crawl_id: int
+    site: Site
+    url: str  # canonical
+    depth: int  # links away from a seed
+    max_pages: int  # the crawl's page cap; children inherit it
+
+
+@dataclass(frozen=True)
+class PipelineDeps:
+    """What a worker creates once and reuses for every job; tests pass their own."""
+
+    session_factory: sessionmaker[Session]
+    frontier: Frontier
+    client: httpx2.Client
+    configs: Mapping[Site, SiteConfig]
+    send: Callable[[CrawlJob], None]  # puts a job on the queue
+
+
+class Outcome(StrEnum):
+    SAVED = "saved"  # a new document
+    KNOWN = "known"  # its document was already stored by an earlier crawl
+    REJECTED = "rejected"  # cleaned content failed validation
+    NOT_HTML = "not-html"  # a 2xx answer that is not an HTML page
+    HTTP_ERROR = "http-error"  # an answer, but not a 2xx one
+    FETCH_FAILED = "fetch-failed"  # no usable answer; stored as a dead letter
+    RERUN = "rerun"  # this crawl had already saved the page; only steps 4-5 ran again
+    DUPLICATE = "duplicate"  # the URL was already done in this crawl; nothing ran
+
+
+@dataclass(frozen=True)
+class PageResult:
+    outcome: Outcome
+    status: int | None = None
+    links: int = 0
+    queued: int = 0
+    remaining: int | None = None  # claimed URLs of the crawl not done yet
+
+
+def crawl_page(job: CrawlJob, deps: PipelineDeps) -> PageResult:
+    """Run the five steps for one URL; safe to run again for the same job."""
+    if deps.frontier.is_done(job.crawl_id, job.url):
+        # The first run may have died between marking the URL done and finishing the
+        # crawl, so this copy still finishes it if nothing is left.
+        remaining = _report_progress(job, deps, deps.frontier.counts(job.crawl_id).remaining)
+        return _log(job, PageResult(Outcome.DUPLICATE, remaining=remaining))
+
+    with deps.session_factory.begin() as session:
+        page_id = upsert_page(session, site=job.site, url=job.url)
+        saved = get_fetch(session, crawl_id=job.crawl_id, page_id=page_id)
+        saved_answer = None if saved is None else (saved.raw_html, saved.final_url)
+
+    if saved_answer is not None:
+        return _finish(job, deps, Outcome.RERUN, None, _links(job, *saved_answer), rerun=True)
+
+    try:
+        answer = fetch(deps.client, job.url)
+    except FETCH_ERRORS as error:
+        return _fetch_failed(job, deps, error)
+
+    links = _links(job, answer.html, answer.final_url)
+    with deps.session_factory.begin() as session:
+        first = save_fetch(session, crawl_id=job.crawl_id, page_id=page_id, result=answer)
+        if first:
+            outcome = _save_content(session, job, page_id, answer, links)
+            count_fetch(session, job.crawl_id, ok=answer.status < 400)
+    if not first:  # another copy of this job saved its answer while we were fetching
+        return _finish(job, deps, Outcome.RERUN, answer.status, links, rerun=True)
+    return _finish(job, deps, outcome, answer.status, links, rerun=False)
+
+
+def _save_content(
+    session: Session, job: CrawlJob, page_id: int, answer: FetchResult, links: list[Link]
+) -> Outcome:
+    """Clean, validate and store the page's document; return what happened."""
+    if not 200 <= answer.status < 300:
+        return Outcome.HTTP_ERROR
+    if answer.html is None:
+        return Outcome.NOT_HTML
+    try:
+        page = clean_html(answer.html, job.site)
+    except ContentNotFoundError as error:
+        return _reject(session, job, str(error))
+    document = build_document(
+        url=job.url,
+        site=job.site,
+        html=answer.html,
+        page=page,
+        content_hash=content_hash(page.title, page.blocks),
+        crawled_at=answer.fetched_at,
+        version=1,  # new versions of changed pages arrive with change detection
+    )
+    if isinstance(document, Rejection):
+        return _reject(session, job, document.reason)
+    if not save_document(session, page_id, document):
+        return Outcome.KNOWN
+    save_links(session, document.id, links)
+    add_document_event(session, document.id, "created")
+    return Outcome.SAVED
+
+
+def _reject(session: Session, job: CrawlJob, reason: str) -> Outcome:
+    save_rejection(session, crawl_id=job.crawl_id, url=job.url, reason=reason)
+    logger.warning("crawl=%s url=%s rejected: %s", job.crawl_id, job.url, reason)
+    return Outcome.REJECTED
+
+
+def _fetch_failed(job: CrawlJob, deps: PipelineDeps, error: Exception) -> PageResult:
+    """Store the failure as a dead letter (counted once, however often the job runs)."""
+    with deps.session_factory.begin() as session:
+        first_time = save_dead_letter(
+            session,
+            crawl_id=job.crawl_id,
+            url=job.url,
+            error=f"{type(error).__name__}: {error}",
+            attempts=1,
+            payload=asdict(job),
+        )
+        if first_time:
+            count_fetch(session, job.crawl_id, ok=False)
+    return _finish(job, deps, Outcome.FETCH_FAILED, None, [], rerun=False)
+
+
+def _links(job: CrawlJob, html: str | None, final_url: str) -> list[Link]:
+    """The article's links, or none if the page has no HTML or no content area."""
+    if html is None:
+        return []
+    try:
+        return extract_links(html, final_url, job.site)
+    except ContentNotFoundError:
+        return []
+
+
+def _finish(
+    job: CrawlJob,
+    deps: PipelineDeps,
+    outcome: Outcome,
+    status: int | None,
+    links: list[Link],
+    *,
+    rerun: bool,
+) -> PageResult:
+    """Steps 4 and 5: queue new links, mark this URL done, finish the crawl if it was last."""
+    queued = _queue_children(job, deps, links, rerun=rerun)
+    remaining = _report_progress(job, deps, deps.frontier.mark_done(job.crawl_id, job.url))
+    return _log(job, PageResult(outcome, status, len(links), queued, remaining))
+
+
+def _report_progress(job: CrawlJob, deps: PipelineDeps, remaining: int) -> int:
+    """Copy the queued count to the crawl row, and finish the crawl when nothing is left."""
+    seen = deps.frontier.counts(job.crawl_id).seen
+    with deps.session_factory.begin() as session:
+        if remaining == 0:
+            finish_crawl(session, job.crawl_id, seen)
+        else:
+            record_queued(session, job.crawl_id, seen)
+    return remaining
+
+
+def _queue_children(job: CrawlJob, deps: PipelineDeps, links: list[Link], *, rerun: bool) -> int:
+    """Send a job for each in-scope link no worker has queued yet; return how many.
+
+    On a re-run, a link that is queued but not done may be one the crashed run claimed
+    and never sent, so it is sent again. If it was sent after all, the copy finds the URL
+    done (or its answer saved) and does no harm.
+    """
+    config = deps.configs[job.site]
+    depth = job.depth + 1
+    targets = dict.fromkeys(  # page order, each URL once
+        link.target_url for link in links if in_scope(link.target_url, depth, config)
+    )
+    queued = 0
+    for url in targets:
+        claim = deps.frontier.claim(job.crawl_id, url, job.max_pages)
+        resend = rerun and claim is Claim.SEEN and not deps.frontier.is_done(job.crawl_id, url)
+        if claim is Claim.NEW or resend:
+            deps.send(CrawlJob(job.crawl_id, job.site, url, depth, job.max_pages))
+            queued += claim is Claim.NEW
+    return queued
+
+
+def _log(job: CrawlJob, result: PageResult) -> PageResult:
+    logger.info(
+        "crawl=%s url=%s status=%s result=%s links=%s queued=%s remaining=%s",
+        job.crawl_id,
+        job.url,
+        result.status,
+        result.outcome,
+        result.links,
+        result.queued,
+        result.remaining,
+    )
+    return result
