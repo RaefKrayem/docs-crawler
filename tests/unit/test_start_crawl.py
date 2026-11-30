@@ -3,7 +3,7 @@ import pytest
 from docs_crawler.crawler.sites import site_configs
 from docs_crawler.start_crawl import parse_args
 
-CONFIGS = site_configs("http://testsite:8000")
+CONFIGS = site_configs("http://testsite:8000", 20.0)
 SITE_CAP = CONFIGS["testsite"].max_pages
 
 

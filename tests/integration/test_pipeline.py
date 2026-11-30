@@ -4,6 +4,7 @@ A list stands in for RabbitMQ and the test plays one worker that takes jobs from
 Everything written to Postgres is rolled back and every Redis key deleted afterwards.
 """
 
+import time
 from collections import Counter, deque
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
@@ -17,7 +18,16 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from docs_crawler.crawler.fetch import make_client
 from docs_crawler.crawler.frontier import Frontier
-from docs_crawler.crawler.pipeline import CrawlJob, Outcome, PipelineDeps, crawl_page, start_crawl
+from docs_crawler.crawler.pipeline import (
+    CrawlJob,
+    Outcome,
+    PipelineDeps,
+    SeedBlockedError,
+    crawl_page,
+    start_crawl,
+)
+from docs_crawler.crawler.ratelimit import RateLimiter
+from docs_crawler.crawler.robots_cache import RobotsCache
 from docs_crawler.crawler.sites import site_configs
 from docs_crawler.db.models import (
     Base,
@@ -34,9 +44,11 @@ from docs_crawler.testsite.app import ServerSettings, create_app
 pytestmark = pytest.mark.integration
 
 PAGES = 30
-ALL_PAGES = PAGES + 1  # page 1 also links to /docs/hidden/1 (robots.txt is list 2's job)
+ALL_PAGES = PAGES  # page 1 also links to /docs/hidden/1, which robots.txt keeps out
 BASE = "http://testserver"  # where TestClient serves the testsite
+HIDDEN = f"{BASE}/docs/hidden/1"
 UA = "DocsCrawler/1.0 (+https://github.com/RaefKrayem/docs-crawler)"
+FAST = 1000.0  # requests per second: the rate limit never makes a normal test wait
 
 
 class CrashError(Exception):
@@ -48,9 +60,18 @@ class Crawler:
     """One worker and its queue; `run` takes jobs until the queue is empty."""
 
     deps: PipelineDeps
-    queue: deque[CrawlJob]
+    queue: deque[tuple[CrawlJob, float]]  # each job with the delay it was sent with
     crawl_ids: list[int] = field(default_factory=list)
     outcomes: Counter[Outcome] = field(default_factory=Counter)
+    delays: list[float] = field(default_factory=list)  # every delay > 0 jobs were sent with
+
+    def send(self, job: CrawlJob, delay: float) -> None:
+        if delay > 0:
+            self.delays.append(delay)
+        self.queue.append((job, delay))
+
+    def jobs(self) -> list[CrawlJob]:
+        return [job for job, _ in self.queue]
 
     def start(self, max_pages: int = 1000, seed: str = f"{BASE}/docs/1") -> int:
         config = replace(self.deps.configs["testsite"], seeds=(seed,))
@@ -61,11 +82,12 @@ class Crawler:
     def run(self, *, deliver_twice: bool = False) -> list[CrawlJob]:
         done: list[CrawlJob] = []
         while self.queue:
-            job = self.queue.popleft()
+            job, delay = self.queue.popleft()
+            time.sleep(delay)  # like a Celery countdown
             try:
                 self.outcomes[crawl_page(job, self.deps).outcome] += 1
             except CrashError:
-                self.queue.append(job)  # acks_late: RabbitMQ delivers the job again
+                self.queue.append((job, 0))  # acks_late: RabbitMQ delivers the job again
                 continue
             done.append(job)
             if deliver_twice:
@@ -114,21 +136,34 @@ def testsite() -> Iterator[TestClient]:
 
 
 def make_crawler(
-    session_factory: sessionmaker[Session], frontier: Frontier, client: httpx2.Client
+    session_factory: sessionmaker[Session],
+    redis_client: Redis,
+    client: httpx2.Client,
+    rate: float = FAST,
 ) -> Crawler:
-    queue: deque[CrawlJob] = deque()
-    deps = PipelineDeps(session_factory, frontier, client, site_configs(BASE), queue.append)
-    return Crawler(deps, queue)
+    limiter = RateLimiter(redis_client)
+    crawler = Crawler(
+        deps=PipelineDeps(
+            session_factory=session_factory,
+            frontier=Frontier(redis_client),
+            client=client,
+            configs=site_configs(BASE, rate),
+            send=lambda job, delay: None,  # replaced below, once the crawler exists
+            robots=RobotsCache(redis_client, client, limiter),
+            limiter=limiter,
+            user_agent=UA,
+        ),
+        queue=deque(),
+    )
+    crawler.deps = replace(crawler.deps, send=crawler.send)
+    return crawler
 
 
 @pytest.fixture
 def crawler(
-    session_factory: sessionmaker[Session],
-    frontier: Frontier,
-    testsite: TestClient,
-    redis_client: Redis,
+    session_factory: sessionmaker[Session], testsite: TestClient, redis_client: Redis
 ) -> Iterator[Crawler]:
-    crawler = make_crawler(session_factory, frontier, testsite)
+    crawler = make_crawler(session_factory, redis_client, testsite)
     yield crawler
     delete_redis_keys(redis_client, crawler)
 
@@ -136,6 +171,9 @@ def crawler(
 def delete_redis_keys(redis_client: Redis, crawler: Crawler) -> None:
     for crawl_id in crawler.crawl_ids:
         redis_client.delete(f"crawl:{crawl_id}:seen", f"crawl:{crawl_id}:done")
+    # Every test site here is "testserver": a cached robots.txt must not leak into the
+    # next test, which may serve a different one.
+    redis_client.delete(f"robots:{BASE}", "ratelimit:testserver")
 
 
 def assert_finished(
@@ -206,7 +244,7 @@ def test_jobs_replayed_after_the_crawl_finished_change_nothing(crawler: Crawler)
     jobs = crawler.run()
     links = crawler.query(Link, crawl_id)
 
-    crawler.queue.extend(jobs)  # e.g. a broker that re-delivers everything
+    crawler.queue.extend((job, 0) for job in jobs)  # a broker that re-delivers everything
     crawler.run()
 
     assert crawler.query(Fetch, crawl_id) == ALL_PAGES
@@ -218,12 +256,12 @@ def test_a_crash_after_saving_a_page_loses_none_of_its_links(crawler: Crawler) -
     send = crawler.deps.send
     calls = 0
 
-    def send_then_crash(job: CrawlJob) -> None:
+    def send_then_crash(job: CrawlJob, delay: float) -> None:
         nonlocal calls
         calls += 1
         if calls == 2:  # page 1 has saved and queued one link, then its worker dies
             raise CrashError
-        send(job)
+        send(job, delay)
 
     crawler.deps = replace(crawler.deps, send=send_then_crash)
     crawl_id = crawler.start()
@@ -244,7 +282,7 @@ def test_a_crash_between_done_and_finished_is_repaired_by_the_copy(
         crawl = session.get_one(Crawl, crawl_id)
         crawl.status, crawl.finished_at = "running", None
 
-    crawler.queue.append(job)
+    crawler.queue.append((job, 0))
     crawler.run()
 
     assert crawler.outcomes[Outcome.DUPLICATE] == 1
@@ -265,15 +303,16 @@ def test_an_error_answer_is_stored_and_counted_as_failed(crawler: Crawler) -> No
 
 
 def test_a_page_without_content_is_rejected_with_its_reason(
-    session_factory: sessionmaker[Session], frontier: Frontier, redis_client: Redis
+    session_factory: sessionmaker[Session], redis_client: Redis
 ) -> None:
     def no_article(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/robots.txt":
+            return httpx2.Response(404)
         html = "<html><head><title>x</title></head><body><nav>menu</nav></body></html>"
         return httpx2.Response(200, headers={"Content-Type": "text/html"}, text=html)
 
-    crawler = make_crawler(
-        session_factory, frontier, make_client(UA, httpx2.MockTransport(no_article))
-    )
+    client = make_client(UA, httpx2.MockTransport(no_article))
+    crawler = make_crawler(session_factory, redis_client, client)
     try:
         crawl_id = crawler.start()
         crawler.run()
@@ -290,12 +329,15 @@ def test_a_page_without_content_is_rejected_with_its_reason(
 
 
 def test_a_fetch_without_an_answer_becomes_a_dead_letter(
-    session_factory: sessionmaker[Session], frontier: Frontier, redis_client: Redis
+    session_factory: sessionmaker[Session], redis_client: Redis
 ) -> None:
     def refuse(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/robots.txt":
+            return httpx2.Response(404)
         raise httpx2.ConnectError("connection refused")
 
-    crawler = make_crawler(session_factory, frontier, make_client(UA, httpx2.MockTransport(refuse)))
+    client = make_client(UA, httpx2.MockTransport(refuse))
+    crawler = make_crawler(session_factory, redis_client, client)
     try:
         crawl_id = crawler.start()
         crawler.run(deliver_twice=True)
@@ -319,8 +361,8 @@ def test_a_fetch_without_an_answer_becomes_a_dead_letter(
 def test_starting_a_crawl_queues_its_seed_and_counts_it(crawler: Crawler) -> None:
     crawl_id = crawler.start(max_pages=5)
 
-    assert [job.url for job in crawler.queue] == [f"{BASE}/docs/1"]
-    assert (crawler.queue[0].depth, crawler.queue[0].max_pages) == (0, 5)
+    [seed] = crawler.jobs()
+    assert (seed.url, seed.depth, seed.max_pages) == (f"{BASE}/docs/1", 0, 5)
     crawl = crawler.crawl(crawl_id)
     assert (crawl.status, crawl.pages_queued) == ("running", 1)
 
@@ -328,7 +370,7 @@ def test_starting_a_crawl_queues_its_seed_and_counts_it(crawler: Crawler) -> Non
 def test_a_crawl_whose_seeds_cannot_be_queued_is_marked_failed(
     crawler: Crawler, session_factory: sessionmaker[Session]
 ) -> None:
-    def broker_down(job: CrawlJob) -> None:
+    def broker_down(job: CrawlJob, delay: float) -> None:
         raise ConnectionRefusedError("RabbitMQ is not running")
 
     crawler.deps = replace(crawler.deps, send=broker_down)
@@ -340,3 +382,55 @@ def test_a_crawl_whose_seeds_cannot_be_queued_is_marked_failed(
     crawler.crawl_ids.append(crawl.id)  # so its Redis keys are deleted
     assert crawl.status == "failed"
     assert crawl.finished_at is not None
+
+
+# --- robots.txt and the rate limit ---
+
+
+def test_a_page_robots_txt_disallows_is_never_fetched(crawler: Crawler) -> None:
+    crawl_id = crawler.start()
+    crawler.run()
+
+    with crawler.deps.session_factory() as session:
+        hidden = session.execute(
+            select(func.count()).select_from(Fetch).where(Fetch.final_url == HIDDEN)
+        ).scalar_one()
+    assert hidden == 0
+    assert not crawler.deps.frontier.is_done(crawl_id, HIDDEN)  # never even queued
+    assert_finished(crawler, crawl_id, queued=PAGES, fetched=PAGES, failed=0)
+
+
+def test_a_seed_robots_txt_disallows_starts_no_crawl(
+    crawler: Crawler, session_factory: sessionmaker[Session]
+) -> None:
+    def crawls() -> int:
+        with session_factory() as session:
+            return session.execute(select(func.count()).select_from(Crawl)).scalar_one()
+
+    before = crawls()
+    with pytest.raises(SeedBlockedError, match="docs/hidden/1"):
+        crawler.start(seed=HIDDEN)
+    assert crawls() == before
+    assert crawler.jobs() == []
+
+
+def test_a_slow_site_sends_jobs_back_to_wait_instead_of_rushing(
+    session_factory: sessionmaker[Session], testsite: TestClient, redis_client: Redis
+) -> None:
+    crawler = make_crawler(session_factory, redis_client, testsite, rate=0.5)  # 1 every 2 s
+    try:
+        crawl_id = crawler.start(max_pages=2)
+        crawler.run()
+
+        assert crawler.outcomes[Outcome.RATE_LIMITED] >= 1
+        assert all(1 < delay <= 2 for delay in crawler.delays)
+        with session_factory() as session:
+            times = sorted(
+                session.execute(
+                    select(Fetch.fetched_at).where(Fetch.crawl_id == crawl_id)
+                ).scalars()
+            )
+        assert (times[1] - times[0]).total_seconds() >= 1.9  # never faster than the rate
+        assert_finished(crawler, crawl_id, queued=2, fetched=2, failed=0)
+    finally:
+        delete_redis_keys(redis_client, crawler)

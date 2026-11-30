@@ -3,20 +3,24 @@
 1. Skip the job if this URL is already done in this crawl (a duplicate message).
 2. Fetch the page, unless this crawl already saved an answer for it: then the job is a
    re-run after a crash, and the saved raw HTML is used instead of fetching again.
+   A fetch first takes a token from the site's shared rate limit; if none is free soon,
+   the job goes back to the queue with a delay instead of holding the worker.
 3. In ONE transaction: the answer, the document (or the reason it was rejected), its
    links, the Phase 2 outbox event and the crawl's counters. Either all are saved or none.
-4. Queue the page's in-scope links that no worker has queued yet.
+4. Queue the page's links that are in scope, allowed by robots.txt, and not queued yet.
 5. Mark the URL done; when nothing is left, mark the crawl finished.
 
 Steps 4 and 5 come after the commit, so a crash leaves the job to be run again; the
-re-run repeats them safely (see `_queue_children`). Retries with backoff, robots.txt and
-the rate limit join this flow in the next task list; for now a failed fetch is final.
+re-run repeats them safely (see `_queue_children`). A failed fetch is final for now;
+retries with backoff come next.
 """
 
 import logging
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from enum import StrEnum
+from urllib.parse import urlsplit
 
 import httpx2
 from sqlalchemy.orm import Session, sessionmaker
@@ -24,6 +28,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from docs_crawler.crawler.fetch import FetchResult, fetch
 from docs_crawler.crawler.frontier import Claim, Frontier
 from docs_crawler.crawler.links import Link, extract_links
+from docs_crawler.crawler.ratelimit import RateLimiter, effective_rate
+from docs_crawler.crawler.robots_cache import RobotsCache
 from docs_crawler.crawler.sites import SiteConfig, in_scope
 from docs_crawler.db.repository import (
     add_document_event,
@@ -49,6 +55,13 @@ logger = logging.getLogger(__name__)
 # Everything `fetch` raises when no usable answer came back: network errors (OSError),
 # pages too large or redirected to a bad URL (ValueError), and redirect loops (httpx2).
 FETCH_ERRORS = (OSError, ValueError, httpx2.HTTPError)
+# A worker waits this long for a rate-limit token; a longer wait sends the job back to the
+# queue with a delay, so the worker can crawl another site's page meanwhile.
+MAX_INLINE_WAIT_SECONDS = 1.0
+
+
+class SeedBlockedError(ValueError):
+    """robots.txt does not allow a crawl's seed; the crawl is not started."""
 
 
 @dataclass(frozen=True)
@@ -70,7 +83,10 @@ class PipelineDeps:
     frontier: Frontier
     client: httpx2.Client
     configs: Mapping[Site, SiteConfig]
-    send: Callable[[CrawlJob], None]  # puts a job on the queue
+    send: Callable[[CrawlJob, float], None]  # puts a job on the queue, after a delay (s)
+    robots: RobotsCache
+    limiter: RateLimiter
+    user_agent: str  # the name robots.txt rules are matched against
 
 
 class Outcome(StrEnum):
@@ -81,6 +97,7 @@ class Outcome(StrEnum):
     HTTP_ERROR = "http-error"  # an answer, but not a 2xx one
     FETCH_FAILED = "fetch-failed"  # no usable answer; stored as a dead letter
     RERUN = "rerun"  # this crawl had already saved the page; only steps 4-5 ran again
+    RATE_LIMITED = "rate-limited"  # no token yet: the job went back to the queue to wait
     DUPLICATE = "duplicate"  # the URL was already done in this crawl; nothing ran
 
 
@@ -98,14 +115,18 @@ def start_crawl(deps: PipelineDeps, config: SiteConfig, max_pages: int) -> int:
 
     The crawl row is committed first, so jobs never refer to a crawl that does not exist.
     If the seeds cannot be queued (RabbitMQ down), the crawl is marked failed instead of
-    staying "running" forever, and the error is raised.
+    staying "running" forever, and the error is raised. Raises SeedBlockedError, before
+    anything is created, if robots.txt does not allow a seed.
     """
+    blocked = [seed for seed in config.seeds if not _robots_allow(seed, config, deps)]
+    if blocked:
+        raise SeedBlockedError(f"robots.txt does not allow the seed {', '.join(blocked)}")
     with deps.session_factory.begin() as session:
         crawl_id = create_crawl(session, "full")
     try:
         for seed in config.seeds:
             if deps.frontier.claim(crawl_id, seed, max_pages) is Claim.NEW:
-                deps.send(CrawlJob(crawl_id, config.site, seed, 0, max_pages))
+                deps.send(CrawlJob(crawl_id, config.site, seed, 0, max_pages), 0)
         with deps.session_factory.begin() as session:
             record_queued(session, crawl_id, deps.frontier.counts(crawl_id).seen)
     except Exception:
@@ -131,6 +152,11 @@ def crawl_page(job: CrawlJob, deps: PipelineDeps) -> PageResult:
 
     if saved_answer is not None:
         return _finish(job, deps, Outcome.RERUN, None, _links(job, *saved_answer), rerun=True)
+
+    wait = _take_token(job, deps)
+    if wait > 0:
+        deps.send(job, wait)
+        return _log(job, PageResult(Outcome.RATE_LIMITED))
 
     try:
         answer = fetch(deps.client, job.url)
@@ -250,12 +276,36 @@ def _queue_children(job: CrawlJob, deps: PipelineDeps, links: list[Link], *, rer
     )
     queued = 0
     for url in targets:
+        if not _robots_allow(url, config, deps):
+            # Never claimed, so the crawl's counts only include pages it may fetch.
+            logger.info("crawl=%s skipped by robots.txt: %s", job.crawl_id, url)
+            continue
         claim = deps.frontier.claim(job.crawl_id, url, job.max_pages)
         resend = rerun and claim is Claim.SEEN and not deps.frontier.is_done(job.crawl_id, url)
         if claim is Claim.NEW or resend:
-            deps.send(CrawlJob(job.crawl_id, job.site, url, depth, job.max_pages))
+            deps.send(CrawlJob(job.crawl_id, job.site, url, depth, job.max_pages), 0)
             queued += claim is Claim.NEW
     return queued
+
+
+def _robots_allow(url: str, config: SiteConfig, deps: PipelineDeps) -> bool:
+    return deps.robots.policy(url, config).allows(url, deps.user_agent)
+
+
+def _take_token(job: CrawlJob, deps: PipelineDeps) -> float:
+    """Take a token for the job's host: 0 once taken, or the wait if it is too long.
+
+    The rate is the site's, or slower if its robots.txt asks for a Crawl-delay.
+    """
+    config = deps.configs[job.site]
+    crawl_delay = deps.robots.policy(job.url, config).crawl_delay(deps.user_agent)
+    rate = effective_rate(config.requests_per_second, crawl_delay)
+    host = urlsplit(job.url).netloc
+    while (wait := deps.limiter.acquire(host, rate, config.burst)) > 0:
+        if wait > MAX_INLINE_WAIT_SECONDS:
+            return wait
+        time.sleep(wait)
+    return 0.0
 
 
 def _log(job: CrawlJob, result: PageResult) -> PageResult:

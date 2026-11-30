@@ -73,6 +73,15 @@ def test_send_job_queues_the_job_as_keyword_arguments(monkeypatch: pytest.Monkey
     assert sent == [{"kwargs": asdict(JOB)}]
 
 
+def test_send_job_passes_a_delay_as_countdown(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr(crawl_page_task, "apply_async", lambda **options: sent.append(options))
+
+    send_job(JOB, 2.5)
+
+    assert sent == [{"kwargs": asdict(JOB), "countdown": 2.5}]
+
+
 # --- where the broker comes from ---
 
 SETTING_NAMES = ("DATABASE_URL", "REDIS_URL", "BROKER_URL", "CRAWLER_USER_AGENT", "TESTSITE_URL")

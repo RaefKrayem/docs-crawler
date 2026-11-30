@@ -20,7 +20,7 @@ VALID = {
 def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
     """Run each test in an empty folder with no settings, so the real .env is never read."""
     monkeypatch.chdir(tmp_path)
-    for name in VALID:
+    for name in [*VALID, "TESTSITE_REQUESTS_PER_SECOND"]:
         monkeypatch.delenv(name, raising=False)
     get_settings.cache_clear()
     yield
@@ -117,3 +117,20 @@ def test_accepts_an_email_or_a_web_page_as_contact(
 def test_testsite_url_loses_its_trailing_slash(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TESTSITE_URL", "http://testsite:8000/")
     assert get_settings().testsite_url == "http://testsite:8000"
+
+
+@pytest.mark.usefixtures("valid_env")
+def test_the_testsite_speed_has_a_fast_default_and_can_be_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert get_settings().testsite_requests_per_second == 20.0
+    get_settings.cache_clear()
+    monkeypatch.setenv("TESTSITE_REQUESTS_PER_SECOND", "1")
+    assert get_settings().testsite_requests_per_second == 1.0
+
+
+@pytest.mark.usefixtures("valid_env")
+def test_a_testsite_speed_of_zero_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TESTSITE_REQUESTS_PER_SECOND", "0")
+    with pytest.raises(SettingsError, match="TESTSITE_REQUESTS_PER_SECOND"):
+        get_settings()

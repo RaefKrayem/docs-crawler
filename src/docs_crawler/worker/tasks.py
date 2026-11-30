@@ -4,10 +4,14 @@ from dataclasses import asdict
 from functools import cache
 from typing import TypeIs, get_args
 
+from redis import Redis
+
 from docs_crawler.config import get_settings
 from docs_crawler.crawler.fetch import make_client
 from docs_crawler.crawler.frontier import Frontier
 from docs_crawler.crawler.pipeline import CrawlJob, PipelineDeps, crawl_page
+from docs_crawler.crawler.ratelimit import RateLimiter
+from docs_crawler.crawler.robots_cache import RobotsCache
 from docs_crawler.crawler.sites import site_configs
 from docs_crawler.db.session import create_db_engine, create_session_factory
 from docs_crawler.processing.clean import Site
@@ -29,9 +33,12 @@ def is_site(value: str) -> TypeIs[Site]:
     return value in get_args(Site)
 
 
-def send_job(job: CrawlJob) -> None:
-    """Put a job on the queue for any worker to take."""
-    crawl_page_task.apply_async(kwargs=asdict(job))
+def send_job(job: CrawlJob, delay_seconds: float = 0) -> None:
+    """Put a job on the queue for any worker to take, after `delay_seconds`."""
+    if delay_seconds > 0:
+        crawl_page_task.apply_async(kwargs=asdict(job), countdown=delay_seconds)
+    else:  # no countdown at all: a countdown of 0 would still mark it as a delayed job
+        crawl_page_task.apply_async(kwargs=asdict(job))
 
 
 @cache
@@ -42,10 +49,16 @@ def worker_deps() -> PipelineDeps:
     or HTTP connection opened before Celery forks its child processes must not be shared.
     """
     settings = get_settings()
+    redis = Redis.from_url(settings.redis_url, decode_responses=True)
+    client = make_client(settings.crawler_user_agent)
+    limiter = RateLimiter(redis)
     return PipelineDeps(
         session_factory=create_session_factory(create_db_engine(settings.database_url)),
-        frontier=Frontier.from_url(settings.redis_url),
-        client=make_client(settings.crawler_user_agent),
-        configs=site_configs(settings.testsite_url),
+        frontier=Frontier(redis),
+        client=client,
+        configs=site_configs(settings.testsite_url, settings.testsite_requests_per_second),
         send=send_job,
+        robots=RobotsCache(redis, client, limiter),
+        limiter=limiter,
+        user_agent=settings.crawler_user_agent,
     )

@@ -59,8 +59,8 @@ docker compose exec worker python -m docs_crawler.start_crawl testsite
 docker compose exec worker python -m docs_crawler.start_crawl testsite --max-pages 50
 ```
 
-It prints the crawl id. Only the local test site can be crawled for now: robots.txt checks
-and the shared rate limit come before any real site.
+It prints the crawl id. Only the local test site is configured so far; the real sites
+come next.
 
 Watch it work:
 
@@ -84,6 +84,38 @@ workers. To check that no page was fetched twice in crawl 7 (the answer is no ro
 
 ```sql
 SELECT page_id FROM fetches WHERE crawl_id = 7 GROUP BY page_id HAVING count(*) > 1;
+```
+
+## Politeness: robots.txt and the shared rate limit
+
+**robots.txt.** Before a link is queued, the crawler asks the site's robots.txt whether it
+may fetch it; a disallowed link is logged (`skipped by robots.txt: ...`) and never queued,
+and a disallowed seed stops the crawl before it starts. Each site's robots.txt is fetched
+about once an hour and shared by all workers through Redis. A missing robots.txt (404)
+allows everything; one that fails (5xx, 429, no answer) blocks the site for 5 minutes,
+then it is asked again. The test site's robots.txt disallows `/docs/hidden/`.
+
+**Rate limit.** Every request to a site, robots.txt included, first takes a token from the
+site's bucket in Redis. The bucket refills at the site's rate, and one Lua script checks
+and takes a token for all workers at once, so 4 workers (or 40) together never go faster
+than the site allows: more workers only help while the site's limit is not reached. A
+`Crawl-delay` in robots.txt can only slow the crawler down. A worker that would wait more
+than a second puts the job back in the queue with that delay instead of sleeping.
+
+The test site's rate is `TESTSITE_REQUESTS_PER_SECOND` in `.env` (default 20). To watch the
+limit hold, set it to `1`, then:
+
+```
+docker compose up -d --scale worker=4
+docker compose exec worker python -m docs_crawler.start_crawl testsite --max-pages 30
+```
+
+The crawl takes about 30 seconds whatever the number of workers. Fetches per second in
+crawl 7 (no second has more than 1):
+
+```sql
+SELECT date_trunc('second', fetched_at) AS second, count(*) FROM fetches
+WHERE crawl_id = 7 GROUP BY 1 ORDER BY 2 DESC LIMIT 5;
 ```
 
 ## Crash demo: kill a worker mid-crawl
