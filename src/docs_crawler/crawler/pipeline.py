@@ -28,6 +28,8 @@ from docs_crawler.crawler.sites import SiteConfig, in_scope
 from docs_crawler.db.repository import (
     add_document_event,
     count_fetch,
+    create_crawl,
+    fail_crawl,
     finish_crawl,
     get_fetch,
     record_queued,
@@ -89,6 +91,29 @@ class PageResult:
     links: int = 0
     queued: int = 0
     remaining: int | None = None  # claimed URLs of the crawl not done yet
+
+
+def start_crawl(deps: PipelineDeps, config: SiteConfig, max_pages: int) -> int:
+    """Create a running crawl of `config`'s site, queue its seeds, and return its id.
+
+    The crawl row is committed first, so jobs never refer to a crawl that does not exist.
+    If the seeds cannot be queued (RabbitMQ down), the crawl is marked failed instead of
+    staying "running" forever, and the error is raised.
+    """
+    with deps.session_factory.begin() as session:
+        crawl_id = create_crawl(session, "full")
+    try:
+        for seed in config.seeds:
+            if deps.frontier.claim(crawl_id, seed, max_pages) is Claim.NEW:
+                deps.send(CrawlJob(crawl_id, config.site, seed, 0, max_pages))
+        with deps.session_factory.begin() as session:
+            record_queued(session, crawl_id, deps.frontier.counts(crawl_id).seen)
+    except Exception:
+        with deps.session_factory.begin() as session:
+            fail_crawl(session, crawl_id)
+        raise
+    logger.info("crawl=%s started: site=%s max_pages=%s", crawl_id, config.site, max_pages)
+    return crawl_id
 
 
 def crawl_page(job: CrawlJob, deps: PipelineDeps) -> PageResult:

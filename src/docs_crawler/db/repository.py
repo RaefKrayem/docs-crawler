@@ -201,6 +201,15 @@ def finish_crawl(session: Session, crawl_id: int, pages_queued: int) -> bool:
     return finished is not None
 
 
+def fail_crawl(session: Session, crawl_id: int) -> None:
+    """Mark a running crawl failed, e.g. when its first jobs could not be queued."""
+    session.execute(
+        update(Crawl)
+        .where(Crawl.id == crawl_id, Crawl.status == "running")
+        .values(status="failed", finished_at=func.now())
+    )
+
+
 def body_text(blocks: list[Block]) -> str:
     """Join the text of every block, one line each, for the full-text search column.
 
