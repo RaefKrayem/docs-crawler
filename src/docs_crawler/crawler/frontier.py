@@ -86,6 +86,13 @@ class Frontier:
         keys = [_seen(crawl_id), _done(crawl_id)]
         return int(self._mark_done(keys=keys, args=[url, KEY_TTL_SECONDS]))
 
+    def reopen(self, crawl_id: int, url: str) -> None:
+        """Make a done URL not done again, for a job an admin sends back (dead letters).
+
+        It stays in the seen set, so the crawl counts it as remaining until it is done.
+        """
+        self._client.srem(_done(crawl_id), url)
+
     def is_done(self, crawl_id: int, url: str) -> bool:
         return bool(self._client.sismember(_done(crawl_id), url))
 

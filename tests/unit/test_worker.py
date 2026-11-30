@@ -138,3 +138,18 @@ def test_invalid_settings_stop_the_worker_with_the_reason(monkeypatch: pytest.Mo
     # Celery's signal swallows an Exception from a handler, but not SystemExit.
     with pytest.raises(SystemExit, match=r"cannot start.*BROKER_URL"):
         celeryd_init.send(sender="worker@test", instance=None, conf=app.conf, options={})
+
+
+def test_the_task_passes_the_attempt_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    received: list[CrawlJob] = []
+
+    def fake_crawl_page(job: CrawlJob, deps: PipelineDeps) -> PageResult:
+        received.append(job)
+        return PageResult(Outcome.RETRY)
+
+    monkeypatch.setattr(tasks, "crawl_page", fake_crawl_page)
+    monkeypatch.setattr(tasks, "worker_deps", lambda: object())
+
+    crawl_page_task(**(asdict(JOB) | {"attempt": 2}))
+
+    assert received[0].attempt == 2
