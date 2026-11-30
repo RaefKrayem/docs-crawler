@@ -1,6 +1,22 @@
-# Shared infrastructure: database, cache and queue. Settings come from .env (see .env.example).
-# Ports bind to 127.0.0.1 only, so nothing is reachable from the local network.
+# The whole crawler: shared infrastructure (database, cache, queue), the local testsite and
+# the workers. Settings come from .env (see .env.example). Published ports bind to
+# 127.0.0.1 only, so nothing is reachable from the local network.
+#
+#   docker compose up -d --build                  start everything
+#   docker compose up -d --scale worker=4         run 4 worker containers
 name: docs-crawler
+
+# The app image, shared by every Python service; each one only changes its `command`.
+x-app: &app
+  build: .
+  image: docs-crawler-app
+  # Inside the Docker network, services reach each other by service name.
+  environment: &app-environment
+    DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+    BROKER_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672//
+    CRAWLER_USER_AGENT: ${CRAWLER_USER_AGENT:?set CRAWLER_USER_AGENT in .env}
+    TESTSITE_URL: http://testsite:8000
 
 services:
   postgres:
@@ -56,6 +72,49 @@ services:
       timeout: 10s
       retries: 10
       start_period: 20s
+    restart: unless-stopped
+
+  # Brings the database schema up to date, then exits; workers wait for it.
+  migrate:
+    <<: *app
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  # The local test site (docs_crawler.testsite): every demo crawls it, never a real site.
+  testsite:
+    <<: *app
+    command: ["uvicorn", "docs_crawler.testsite.app:create_app", "--factory",
+              "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      TESTSITE_PAGES: ${TESTSITE_PAGES:-600}
+      TESTSITE_LATENCY_MS: ${TESTSITE_LATENCY_MS:-0}
+    ports:
+      - "127.0.0.1:${TESTSITE_PORT:-8080}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Crawl workers. Stateless: they share only the queue, the database and Redis, so
+  # `--scale worker=N` runs N of them. No container_name and no ports, or scaling fails.
+  worker:
+    <<: *app
+    command: ["celery", "-A", "docs_crawler.worker.app", "worker", "--loglevel=INFO",
+              "--concurrency=${WORKER_CONCURRENCY:-1}"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     restart: unless-stopped
 
 volumes:
