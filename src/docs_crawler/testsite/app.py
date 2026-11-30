@@ -47,7 +47,7 @@ class EditablePage:
 
     @property
     def etag(self) -> str:
-        return '"' + hashlib.sha256(self.text.encode()).hexdigest()[:16] + '"'
+        return etag_of(self.text)
 
 
 @dataclass
@@ -77,12 +77,19 @@ def create_app(settings: ServerSettings | None = None) -> FastAPI:
     async def home() -> RedirectResponse:
         return RedirectResponse("/docs/1")
 
-    @app.get("/docs/{n}", response_class=HTMLResponse)
-    async def docs_page(n: Annotated[int, Path(ge=1)]) -> str:
+    @app.get("/docs/{n}")
+    async def docs_page(n: Annotated[int, Path(ge=1)], request: Request) -> Response:
         if n > config.pages:
             raise HTTPException(404, f"the testsite has {config.pages} pages")
         await asyncio.sleep(config.latency_ms / 1000)
-        return docs_page_html(n, config.pages)
+        # Like a real docs site: an ETag and Last-Modified, and a 304 when the crawler
+        # sends them back and the page is the same.
+        html = docs_page_html(n, config.pages)
+        tag = etag_of(html)
+        headers = {"ETag": tag, "Last-Modified": format_datetime(state.started_at, usegmt=True)}
+        if not_modified(request, tag, state.started_at):
+            return Response(status_code=304, headers=headers)
+        return HTMLResponse(html, headers=headers)
 
     @app.get("/docs/hidden/{n}", response_class=HTMLResponse)
     async def hidden_page(n: int) -> str:
@@ -136,7 +143,7 @@ def create_app(settings: ServerSettings | None = None) -> FastAPI:
             "ETag": page.etag,
             "Last-Modified": format_datetime(page.modified_at, usegmt=True),
         }
-        if not_modified(request, page):
+        if not_modified(request, page.etag, page.modified_at):
             return Response(status_code=304, headers=headers)
         paragraphs = "".join(f"<p>{escape(part)}</p>" for part in page.text.split("\n\n"))
         return HTMLResponse(page_html(f"Editable page {slug}", paragraphs), headers=headers)
@@ -158,11 +165,15 @@ def create_app(settings: ServerSettings | None = None) -> FastAPI:
     return app
 
 
-def not_modified(request: Request, page: EditablePage) -> bool:
+def etag_of(text: str) -> str:
+    return '"' + hashlib.sha256(text.encode()).hexdigest()[:16] + '"'
+
+
+def not_modified(request: Request, etag: str, modified_at: datetime) -> bool:
     """Answer a conditional GET; If-None-Match wins over If-Modified-Since, as in RFC 9110."""
     if_none_match = request.headers.get("If-None-Match")
     if if_none_match is not None:
-        return page.etag in (tag.strip() for tag in if_none_match.split(","))
+        return etag in (tag.strip() for tag in if_none_match.split(","))
     if_modified_since = request.headers.get("If-Modified-Since")
     if if_modified_since is None:
         return False
@@ -172,7 +183,7 @@ def not_modified(request: Request, page: EditablePage) -> bool:
         return False  # an unreadable date is ignored, so the full page is sent
     if since.tzinfo is None:  # HTTP dates are always GMT
         since = since.replace(tzinfo=UTC)
-    return page.modified_at <= since
+    return modified_at <= since
 
 
 def docs_page_html(n: int, pages: int) -> str:

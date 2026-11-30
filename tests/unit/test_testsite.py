@@ -193,3 +193,15 @@ def test_page_one_links_to_the_editable_pages(client: TestClient) -> None:
     targets = [link.target_url for link in links]
     assert f"{BASE}/editable/intro" in targets
     assert f"{BASE}/editable/changelog" in targets
+
+
+def test_a_docs_page_answers_304_to_its_etag_or_last_modified(client: TestClient) -> None:
+    first = client.get("/docs/3")
+    by_etag = client.get("/docs/3", headers={"If-None-Match": first.headers["ETag"]})
+    by_date = client.get("/docs/3", headers={"If-Modified-Since": first.headers["Last-Modified"]})
+
+    assert (by_etag.status_code, by_etag.content) == (304, b"")
+    assert by_date.status_code == 304
+    assert (
+        client.get("/docs/4", headers={"If-None-Match": first.headers["ETag"]}).status_code == 200
+    )
