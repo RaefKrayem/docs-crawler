@@ -39,14 +39,22 @@ from docs_crawler.crawler.links import Link, extract_links
 from docs_crawler.crawler.ratelimit import RateLimiter, effective_rate
 from docs_crawler.crawler.robots_cache import RobotsCache
 from docs_crawler.crawler.sites import SiteConfig, in_scope
+from docs_crawler.db.models import CrawlMode
 from docs_crawler.db.repository import (
+    LatestVersion,
     add_document_event,
     count_fetch,
     create_crawl,
+    document_links,
     fail_crawl,
     finish_crawl,
+    get_crawl,
     get_dead_letter_for_update,
     get_fetch,
+    latest_document,
+    mark_page_removed,
+    mark_unseen_pages_removed,
+    page_validators,
     record_queued,
     reopen_crawl,
     save_dead_letter,
@@ -54,7 +62,15 @@ from docs_crawler.db.repository import (
     save_fetch,
     save_links,
     save_rejection,
+    update_page_after_fetch,
     upsert_page,
+)
+from docs_crawler.processing.change import (
+    GONE_STATUSES,
+    NOT_MODIFIED,
+    ChangeDecision,
+    conditional_headers,
+    decide,
 )
 from docs_crawler.processing.clean import ContentNotFoundError, Site, clean_html
 from docs_crawler.processing.hashing import content_hash
@@ -88,6 +104,9 @@ class CrawlJob:
     depth: int  # links away from a seed
     max_pages: int  # the crawl's page cap; children inherit it
     attempt: int = 0  # fetches of this URL already tried in this crawl and failed
+    # "incremental" sends the page's ETag / Last-Modified back, so an unchanged page costs
+    # a 304 instead of a download. Children inherit it.
+    mode: CrawlMode = "full"
 
 
 @dataclass(frozen=True)
@@ -123,11 +142,14 @@ _JOB = TypeAdapter(CrawlJob)
 
 
 class Outcome(StrEnum):
-    SAVED = "saved"  # a new document
-    KNOWN = "known"  # its document was already stored by an earlier crawl
+    SAVED = "saved"  # a page stored for the first time: version 1
+    CHANGED = "changed"  # different content: a new version, the old ones are kept
+    UNCHANGED = "unchanged"  # downloaded, but the same content as the stored version
+    NOT_MODIFIED = "not-modified"  # 304: the stored version is still current
+    REMOVED = "removed"  # 404/410: the page is marked removed, never deleted
     REJECTED = "rejected"  # cleaned content failed validation
     NOT_HTML = "not-html"  # a 2xx answer that is not an HTML page
-    HTTP_ERROR = "http-error"  # an answer that is final but not a 2xx one (e.g. 404)
+    HTTP_ERROR = "http-error"  # a final answer that is not content (e.g. 403)
     RETRY = "retry"  # failed for now: the job went back to the queue to try again later
     DEAD_LETTER = "dead-letter"  # gave up: stored as a dead letter an admin can retry
     RERUN = "rerun"  # this crawl had already saved the page; only steps 4-5 ran again
@@ -144,7 +166,9 @@ class PageResult:
     remaining: int | None = None  # claimed URLs of the crawl not done yet
 
 
-def start_crawl(deps: PipelineDeps, config: SiteConfig, max_pages: int) -> int:
+def start_crawl(
+    deps: PipelineDeps, config: SiteConfig, max_pages: int, mode: CrawlMode = "full"
+) -> int:
     """Create a running crawl of `config`'s site, queue its seeds, and return its id.
 
     The crawl row is committed first, so jobs never refer to a crawl that does not exist.
@@ -157,19 +181,21 @@ def start_crawl(deps: PipelineDeps, config: SiteConfig, max_pages: int) -> int:
         raise SeedBlockedError(f"robots.txt does not allow the seed {', '.join(blocked)}")
     with deps.session_factory.begin() as session:
         crawl_id = create_crawl(
-            session, site=config.site, mode="full", max_pages=max_pages, seeds=config.seeds
+            session, site=config.site, mode=mode, max_pages=max_pages, seeds=config.seeds
         )
     try:
         for seed in config.seeds:
             if deps.frontier.claim(crawl_id, seed, max_pages) is Claim.NEW:
-                deps.send(CrawlJob(crawl_id, config.site, seed, 0, max_pages), 0)
+                deps.send(CrawlJob(crawl_id, config.site, seed, 0, max_pages, mode=mode), 0)
         with deps.session_factory.begin() as session:
             record_queued(session, crawl_id, deps.frontier.counts(crawl_id).seen)
     except Exception:
         with deps.session_factory.begin() as session:
             fail_crawl(session, crawl_id)
         raise
-    logger.info("crawl=%s started: site=%s max_pages=%s", crawl_id, config.site, max_pages)
+    logger.info(
+        "crawl=%s started: site=%s mode=%s max_pages=%s", crawl_id, config.site, mode, max_pages
+    )
     return crawl_id
 
 
@@ -213,18 +239,27 @@ def crawl_page(job: CrawlJob, deps: PipelineDeps) -> PageResult:
     with deps.session_factory.begin() as session:
         page_id = upsert_page(session, site=job.site, url=job.url)
         saved = get_fetch(session, crawl_id=job.crawl_id, page_id=page_id)
-        saved_answer = None if saved is None else (saved.raw_html, saved.final_url)
+        latest = latest_document(session, page_id)
+        if saved is not None:
+            # A re-run: follow the links of what was saved, the stored version for a 304.
+            if saved.raw_html is None and saved.status_code == NOT_MODIFIED:
+                rerun_links = _stored_links(session, latest)
+            else:
+                rerun_links = _links(job, saved.raw_html, saved.final_url)
+        validators = page_validators(session, page_id)
 
-    if saved_answer is not None:
-        return _finish(job, deps, Outcome.RERUN, None, _links(job, *saved_answer), rerun=True)
+    if saved is not None:
+        return _finish(job, deps, Outcome.RERUN, None, rerun_links, rerun=True)
 
     wait = _take_token(job, deps)
     if wait > 0:
         deps.send(job, wait)
         return _log(job, PageResult(Outcome.RATE_LIMITED))
 
+    # Only ask "changed since?" about a page we have a version of to compare with.
+    headers = conditional_headers(*validators) if job.mode == "incremental" and latest else None
     try:
-        answer = fetch(deps.client, job.url)
+        answer = fetch(deps.client, job.url, headers)
     except FETCH_ERRORS as error:
         reason = f"{type(error).__name__}: {error}"
         if retry.classify(None, error) is retry.Outcome.RETRY:
@@ -237,19 +272,39 @@ def crawl_page(job: CrawlJob, deps: PipelineDeps) -> PageResult:
 
     links = _links(job, answer.html, answer.final_url)
     with deps.session_factory.begin() as session:
+        if answer.status == NOT_MODIFIED:
+            links = _stored_links(session, latest)  # nothing downloaded: follow the old links
         first = save_fetch(session, crawl_id=job.crawl_id, page_id=page_id, result=answer)
         if first:
-            outcome = _save_content(session, job, page_id, answer, links)
-            count_fetch(session, job.crawl_id, ok=answer.status < 400)
+            update_page_after_fetch(session, page_id, answer)
+            outcome = _save_content(session, job, page_id, answer, links, latest)
+            # A removed page is an answer too: the site told us the page is gone.
+            ok = answer.status < 400 or answer.status in GONE_STATUSES
+            count_fetch(session, job.crawl_id, ok=ok)
     if not first:  # another copy of this job saved its answer while we were fetching
         return _finish(job, deps, Outcome.RERUN, answer.status, links, rerun=True)
     return _finish(job, deps, outcome, answer.status, links, rerun=False)
 
 
 def _save_content(
-    session: Session, job: CrawlJob, page_id: int, answer: FetchResult, links: list[Link]
+    session: Session,
+    job: CrawlJob,
+    page_id: int,
+    answer: FetchResult,
+    links: list[Link],
+    latest: LatestVersion | None,
 ) -> Outcome:
-    """Clean, validate and store the page's document; return what happened."""
+    """Compare the answer with the stored version and store what is new; say what happened.
+
+    Only changed content makes a new version; old versions are kept. A page that changes
+    back to an older content is not stored again: each content is kept once per page,
+    and that older version already holds it.
+    """
+    if answer.status in GONE_STATUSES:
+        mark_page_removed(session, page_id, answer.fetched_at)
+        return Outcome.REMOVED
+    if answer.status == NOT_MODIFIED and latest is not None:
+        return Outcome.NOT_MODIFIED
     if not 200 <= answer.status < 300:
         return Outcome.HTTP_ERROR
     if answer.html is None:
@@ -258,22 +313,29 @@ def _save_content(
         page = clean_html(answer.html, job.site)
     except ContentNotFoundError as error:
         return _reject(session, job, str(error))
+    new_hash = content_hash(page.title, page.blocks)
+    decision = decide(answer.status, new_hash, latest.content_hash if latest else None)
+    if decision is ChangeDecision.UNCHANGED:
+        return Outcome.UNCHANGED
     document = build_document(
         url=job.url,
         site=job.site,
         html=answer.html,
         page=page,
-        content_hash=content_hash(page.title, page.blocks),
+        content_hash=new_hash,
         crawled_at=answer.fetched_at,
-        version=1,  # new versions of changed pages arrive with change detection
+        version=1 if latest is None else latest.version + 1,
     )
     if isinstance(document, Rejection):
         return _reject(session, job, document.reason)
     if not save_document(session, page_id, document):
-        return Outcome.KNOWN
+        return Outcome.UNCHANGED  # an older version holds this content already
     save_links(session, document.id, links)
-    add_document_event(session, document.id, "created")
-    return Outcome.SAVED
+    if decision is ChangeDecision.NEW:
+        add_document_event(session, document.id, "created")
+        return Outcome.SAVED
+    add_document_event(session, document.id, "changed")
+    return Outcome.CHANGED
 
 
 def _reject(session: Session, job: CrawlJob, reason: str) -> Outcome:
@@ -341,6 +403,10 @@ def _dead_letter(job: CrawlJob, deps: PipelineDeps, reason: str, *, attempts: in
     return _finish(job, deps, Outcome.DEAD_LETTER, None, [], rerun=False)
 
 
+def _stored_links(session: Session, latest: LatestVersion | None) -> list[Link]:
+    return [] if latest is None else document_links(session, latest.id)
+
+
 def _links(job: CrawlJob, html: str | None, final_url: str) -> list[Link]:
     """The article's links, or none if the page has no HTML or no content area."""
     if html is None:
@@ -371,10 +437,30 @@ def _report_progress(job: CrawlJob, deps: PipelineDeps, remaining: int) -> int:
     seen = deps.frontier.counts(job.crawl_id).seen
     with deps.session_factory.begin() as session:
         if remaining == 0:
-            finish_crawl(session, job.crawl_id, seen)
+            if finish_crawl(session, job.crawl_id, seen):  # only the job that finishes it
+                _mark_unseen_pages_removed(session, job, deps, seen)
         else:
             record_queued(session, job.crawl_id, seen)
     return remaining
+
+
+def _mark_unseen_pages_removed(
+    session: Session, job: CrawlJob, deps: PipelineDeps, seen: int
+) -> None:
+    """After a crawl that saw the whole site, mark the pages it did not see removed.
+
+    That is a full crawl, started from the site's own seeds (a --seed crawl sees only a
+    corner of the site), that stopped before its page cap (a capped crawl may have missed
+    pages that still exist).
+    """
+    crawl = get_crawl(session, job.crawl_id)
+    config = deps.configs[job.site]
+    whole_site = (
+        crawl.mode == "full" and tuple(crawl.seeds) == config.seeds and seen < crawl.max_pages
+    )
+    if whole_site:
+        removed = mark_unseen_pages_removed(session, crawl, config.allowed_prefixes)
+        logger.info("crawl=%s finished: %s pages it did not see marked removed", crawl.id, removed)
 
 
 def _queue_children(job: CrawlJob, deps: PipelineDeps, links: list[Link], *, rerun: bool) -> int:
@@ -398,7 +484,7 @@ def _queue_children(job: CrawlJob, deps: PipelineDeps, links: list[Link], *, rer
         claim = deps.frontier.claim(job.crawl_id, url, job.max_pages)
         resend = rerun and claim is Claim.SEEN and not deps.frontier.is_done(job.crawl_id, url)
         if claim is Claim.NEW or resend:
-            deps.send(CrawlJob(job.crawl_id, job.site, url, depth, job.max_pages), 0)
+            deps.send(replace(job, url=url, depth=depth, attempt=0), 0)
             queued += claim is Claim.NEW
     return queued
 
