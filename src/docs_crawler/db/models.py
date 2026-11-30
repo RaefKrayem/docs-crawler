@@ -9,7 +9,7 @@ its documents is kept.
 import uuid
 from collections.abc import Iterable
 from datetime import datetime
-from typing import Final, get_args
+from typing import Final, Literal, get_args
 
 from sqlalchemy import (
     BigInteger,
@@ -29,10 +29,13 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from docs_crawler.processing.clean import Site
 
+CrawlMode = Literal["full", "incremental"]
+EventType = Literal["created", "changed"]
+
 SITES: Final = get_args(Site)
-CRAWL_MODES: Final = ("full", "incremental")
+CRAWL_MODES: Final = get_args(CrawlMode)
 CRAWL_STATUSES: Final = ("pending", "running", "finished", "failed")
-EVENT_TYPES: Final = ("created", "changed")
+EVENT_TYPES: Final = get_args(EventType)
 
 # Fixed names for every constraint and index, so Alembic migrations can refer to them
 # (and drop them) by a name that does not change between databases.

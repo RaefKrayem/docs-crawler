@@ -5,11 +5,28 @@ retried or re-delivered job inserts nothing new instead of failing or duplicatin
 These functions never commit: the caller owns the transaction (one per page).
 """
 
-from sqlalchemy import select
+import uuid
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from docs_crawler.db.models import Document, Page
+from docs_crawler.crawler.fetch import FetchResult
+from docs_crawler.crawler.links import Link as FoundLink
+from docs_crawler.db.models import (
+    Crawl,
+    CrawlMode,
+    DeadLetter,
+    Document,
+    DocumentEvent,
+    EventType,
+    Fetch,
+    Link,
+    Page,
+    RejectedDocument,
+)
 from docs_crawler.processing.blocks import (
     Block,
     CodeBlock,
@@ -20,6 +37,14 @@ from docs_crawler.processing.blocks import (
 )
 from docs_crawler.processing.clean import Site
 from docs_crawler.processing.schema import CleanDocument
+
+
+def create_crawl(session: Session, mode: CrawlMode) -> int:
+    """Create a crawl that is running from now on, and return its id."""
+    crawl = Crawl(mode=mode, status="running", started_at=datetime.now(UTC))
+    session.add(crawl)
+    session.flush()  # assigns the id
+    return crawl.id
 
 
 def upsert_page(session: Session, *, site: Site, url: str) -> int:
@@ -60,6 +85,120 @@ def save_document(session: Session, page_id: int, document: CleanDocument) -> bo
         .returning(Document.id)
     ).scalar_one_or_none()
     return inserted is not None
+
+
+def save_fetch(session: Session, *, crawl_id: int, page_id: int, result: FetchResult) -> bool:
+    """Store one HTTP answer; return False if this crawl already has one for the page.
+
+    False means the job already ran (a re-delivered message or a worker that crashed after
+    committing), so the caller must not count or save anything a second time.
+    """
+    inserted = session.execute(
+        insert(Fetch)
+        .values(
+            crawl_id=crawl_id,
+            page_id=page_id,
+            status_code=result.status,
+            fetched_at=result.fetched_at,
+            final_url=result.final_url,
+            etag=result.etag,
+            last_modified=result.last_modified,
+            raw_html=result.html,
+        )
+        .on_conflict_do_nothing(index_elements=[Fetch.crawl_id, Fetch.page_id])
+        .returning(Fetch.id)
+    ).scalar_one_or_none()
+    return inserted is not None
+
+
+def get_fetch(session: Session, *, crawl_id: int, page_id: int) -> Fetch | None:
+    """Return this crawl's answer for the page, or None if it was not fetched yet."""
+    query = select(Fetch).where(Fetch.crawl_id == crawl_id, Fetch.page_id == page_id)
+    return session.execute(query).scalar_one_or_none()
+
+
+def save_links(session: Session, document_id: uuid.UUID, links: Sequence[FoundLink]) -> None:
+    """Store a document's links; links it already has are skipped."""
+    if not links:
+        return  # INSERT with no rows is an SQL error
+    session.execute(
+        insert(Link)
+        .values(
+            [
+                {"document_id": document_id, "target_url": link.target_url, "text": link.text}
+                for link in links
+            ]
+        )
+        .on_conflict_do_nothing()
+    )
+
+
+def save_rejection(session: Session, *, crawl_id: int, url: str, reason: str) -> None:
+    """Store a page whose cleaned content failed validation, with the readable reason."""
+    session.add(RejectedDocument(crawl_id=crawl_id, url=url, reason=reason))
+
+
+def add_document_event(session: Session, document_id: uuid.UUID, event_type: EventType) -> None:
+    """Announce a new document version to Phase 2 workers (the outbox); once per version."""
+    session.execute(
+        insert(DocumentEvent)
+        .values(document_id=document_id, event_type=event_type)
+        .on_conflict_do_nothing(index_elements=[DocumentEvent.document_id])
+    )
+
+
+def save_dead_letter(
+    session: Session,
+    *,
+    crawl_id: int,
+    url: str,
+    error: str,
+    attempts: int,
+    payload: Mapping[str, object],
+) -> bool:
+    """Store a job that gave up; return False if this crawl already has one for the URL."""
+    inserted = session.execute(
+        insert(DeadLetter)
+        .values(
+            crawl_id=crawl_id, url=url, last_error=error, attempts=attempts, payload=dict(payload)
+        )
+        .on_conflict_do_nothing(index_elements=[DeadLetter.crawl_id, DeadLetter.url])
+        .returning(DeadLetter.id)
+    ).scalar_one_or_none()
+    return inserted is not None
+
+
+def count_fetch(session: Session, crawl_id: int, *, ok: bool) -> None:
+    """Add one to the crawl's fetched or failed counter, atomically across workers."""
+    column = Crawl.pages_fetched if ok else Crawl.pages_failed
+    session.execute(update(Crawl).where(Crawl.id == crawl_id).values({column: column + 1}))
+
+
+def record_queued(session: Session, crawl_id: int, pages_queued: int) -> None:
+    """Raise the crawl's queued counter to `pages_queued` (the size of its seen set).
+
+    GREATEST keeps the counter from going back when workers report out of order.
+    """
+    session.execute(
+        update(Crawl)
+        .where(Crawl.id == crawl_id)
+        .values(pages_queued=func.greatest(Crawl.pages_queued, pages_queued))
+    )
+
+
+def finish_crawl(session: Session, crawl_id: int, pages_queued: int) -> bool:
+    """Mark a running crawl finished; return False if it was not running (already done)."""
+    finished = session.execute(
+        update(Crawl)
+        .where(Crawl.id == crawl_id, Crawl.status == "running")
+        .values(
+            status="finished",
+            finished_at=func.now(),
+            pages_queued=func.greatest(Crawl.pages_queued, pages_queued),
+        )
+        .returning(Crawl.id)
+    ).scalar_one_or_none()
+    return finished is not None
 
 
 def body_text(blocks: list[Block]) -> str:
