@@ -154,6 +154,51 @@ docker compose exec worker python -m docs_crawler.start_crawl testsite --seed "h
 docker compose exec worker python -m docs_crawler.start_crawl testsite --seed "http://testsite:8000/flaky/b1?fail=9"
 ```
 
+## Versions and re-crawls
+
+Every crawl stores each page's answer, and the cleaned content becomes a version only if
+it changed:
+
+- a page seen for the first time is stored as **version 1**;
+- a page whose cleaned content changed gets the **next version**; old versions are kept,
+  and each new version adds a row to `document_events` for later processing;
+- a page whose content did not change stores nothing new;
+- a page that answers 404 or 410 is **marked removed** (`pages.removed_at`), never
+  deleted, and is no longer removed if it comes back.
+
+A crawl is `full` (download every page) or `incremental`:
+
+```
+docker compose exec worker python -m docs_crawler.start_crawl testsite --mode incremental
+```
+
+An incremental crawl sends each page's `ETag` / `Last-Modified` back; an unchanged page
+answers `304 Not Modified` and nothing is downloaded. The crawl still reaches every page:
+for a 304, it follows the links of the stored version.
+
+A full crawl that started from the site's own seeds and stopped before its page cap has
+seen the whole site, so it also marks removed the pages it did not see. A crawl started
+with `--seed` or cut short by `--max-pages` marks nothing: it may have missed pages that
+still exist.
+
+Known limit: a page that changes back to an older content is not stored again, because
+each content is kept once per page and that older version already holds it.
+
+Try it on the test site's editable pages (page 1 links to them):
+
+```
+docker compose exec worker python -m docs_crawler.start_crawl testsite
+curl -X PUT --data-binary "New text." http://127.0.0.1:8080/editable/intro
+docker compose exec worker python -m docs_crawler.start_crawl testsite --mode incremental
+curl -X DELETE http://127.0.0.1:8080/editable/changelog
+docker compose exec worker python -m docs_crawler.start_crawl testsite --mode incremental
+```
+
+```sql
+SELECT d.version, d.content_hash, d.crawled_at FROM documents d JOIN pages p ON p.id = d.page_id
+WHERE p.url = 'http://testsite:8000/editable/intro' ORDER BY d.version;
+```
+
 ## Crash demo: kill a worker mid-crawl
 
 A worker confirms a job to RabbitMQ only after finishing it, so the job of a worker that

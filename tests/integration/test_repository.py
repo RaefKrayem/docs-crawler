@@ -107,7 +107,7 @@ def test_a_new_version_with_unchanged_content_is_refused(session: Session) -> No
 def test_a_second_fetch_for_the_same_crawl_and_page_is_refused(session: Session) -> None:
     url = unique_url()
     page_id = upsert_page(session, site="python_docs", url=url)
-    crawl = Crawl(mode="full")
+    crawl = Crawl(site="testsite", mode="full", max_pages=10, seeds=[])
     session.add(crawl)
     session.flush()
 

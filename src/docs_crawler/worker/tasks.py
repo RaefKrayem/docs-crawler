@@ -16,6 +16,7 @@ from docs_crawler.crawler.pipeline import CrawlJob, PipelineDeps, RetryPolicy, c
 from docs_crawler.crawler.ratelimit import RateLimiter
 from docs_crawler.crawler.robots_cache import RobotsCache
 from docs_crawler.crawler.sites import site_configs
+from docs_crawler.db.models import CrawlMode
 from docs_crawler.db.session import create_db_engine, create_session_factory
 from docs_crawler.processing.clean import Site
 from docs_crawler.worker.app import app
@@ -38,17 +39,29 @@ INFRA_ERRORS = (OperationalError, RedisConnectionError, RedisTimeoutError)
     max_retries=None,  # keep trying for as long as the outage lasts
 )
 def crawl_page_task(
-    crawl_id: int, site: str, url: str, depth: int, max_pages: int, attempt: int = 0
+    crawl_id: int,
+    site: str,
+    url: str,
+    depth: int,
+    max_pages: int,
+    attempt: int = 0,
+    mode: str = "full",
 ) -> str:
     """Crawl one URL; the arguments are a CrawlJob, flattened to JSON by `send_job`."""
     if not is_site(site):
         raise ValueError(f"unknown site {site!r} in a crawl job")
-    job = CrawlJob(crawl_id, site, url, depth, max_pages, attempt)
+    if not is_mode(mode):
+        raise ValueError(f"unknown crawl mode {mode!r} in a crawl job")
+    job = CrawlJob(crawl_id, site, url, depth, max_pages, attempt, mode)
     return str(crawl_page(job, worker_deps()).outcome)
 
 
 def is_site(value: str) -> TypeIs[Site]:
     return value in get_args(Site)
+
+
+def is_mode(value: str) -> TypeIs[CrawlMode]:
+    return value in get_args(CrawlMode)
 
 
 def send_job(job: CrawlJob, delay_seconds: float = 0) -> None:

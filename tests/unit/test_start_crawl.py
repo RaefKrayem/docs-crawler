@@ -67,3 +67,13 @@ def test_a_seed_outside_the_site_is_refused(
     with pytest.raises(SystemExit):
         parse_args(["testsite", "--seed", seed], CONFIGS)
     assert message in capsys.readouterr().err
+
+
+def test_a_crawl_is_full_unless_incremental_is_asked_for() -> None:
+    assert parse_args(["testsite"], CONFIGS).mode == "full"
+    assert parse_args(["testsite", "--mode", "incremental"], CONFIGS).mode == "incremental"
+
+
+def test_an_unknown_mode_is_refused() -> None:
+    with pytest.raises(SystemExit):
+        parse_args(["testsite", "--mode", "partial"], CONFIGS)

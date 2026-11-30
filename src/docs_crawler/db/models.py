@@ -76,11 +76,13 @@ def created_now() -> Mapped[datetime]:
 
 
 class Crawl(Base):
-    """One crawl run, full or incremental, with progress counters for the dashboard."""
+    """One crawl run of one site, full or incremental, with progress counters."""
 
     __tablename__ = "crawls"
     __table_args__ = (
+        CheckConstraint(one_of("site", SITES), name="site"),
         CheckConstraint(one_of("mode", CRAWL_MODES), name="mode"),
+        CheckConstraint("max_pages >= 1", name="max_pages_positive"),
         CheckConstraint(one_of("status", CRAWL_STATUSES), name="status"),
         CheckConstraint(
             "pages_queued >= 0 AND pages_fetched >= 0 AND pages_failed >= 0",
@@ -89,7 +91,12 @@ class Crawl(Base):
     )
 
     id: Mapped[int] = bigint_id()
+    site: Mapped[str] = mapped_column(Text)
     mode: Mapped[str] = mapped_column(Text)
+    # A full crawl that started from the site's own seeds and was not cut short by its
+    # page cap has seen the whole site, so pages it did not see are marked removed.
+    max_pages: Mapped[int]
+    seeds: Mapped[list[str]] = mapped_column(JSONB)
     status: Mapped[str] = mapped_column(Text, server_default="pending")
     created_at: Mapped[datetime] = created_now()
     started_at: Mapped[datetime | None]

@@ -1,6 +1,7 @@
 """Start a crawl from the command line: queue a site's seed pages for the workers.
 
-    python -m docs_crawler.start_crawl testsite [--max-pages N] [--seed URL ...]
+    python -m docs_crawler.start_crawl testsite [--mode incremental] [--max-pages N]
+                                                [--seed URL ...]
 
 Inside Docker: `docker compose exec worker python -m docs_crawler.start_crawl testsite`.
 `--seed` starts somewhere else than the site's own seeds, e.g. at a test site fault page:
@@ -11,11 +12,13 @@ import argparse
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from typing import get_args
 
 from docs_crawler.config import get_settings
 from docs_crawler.crawler.pipeline import SeedBlockedError, start_crawl
 from docs_crawler.crawler.sites import SiteConfig, in_scope, site_configs
 from docs_crawler.crawler.urls import InvalidURLError, normalize_url
+from docs_crawler.db.models import CrawlMode
 from docs_crawler.processing.clean import Site
 from docs_crawler.worker.app import use_broker_from_settings
 from docs_crawler.worker.tasks import worker_deps
@@ -33,6 +36,13 @@ def parse_args(
         prog="python -m docs_crawler.start_crawl", description="Start a crawl of one site."
     )
     parser.add_argument("site", choices=sorted(configs), help="the site to crawl")
+    parser.add_argument(
+        "--mode",
+        choices=get_args(CrawlMode),
+        default="full",
+        help="full: download every page; incremental: send ETag / Last-Modified back, so "
+        "unchanged pages answer 304 (default: full)",
+    )
     parser.add_argument(
         "--max-pages", type=int, help="stop after this many pages (default: the site's cap)"
     )
@@ -75,10 +85,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         config = replace(config, seeds=args.seeds)
     use_broker_from_settings()
     try:
-        crawl_id = start_crawl(worker_deps(), config, args.max_pages)
+        crawl_id = start_crawl(worker_deps(), config, args.max_pages, args.mode)
     except SeedBlockedError as error:
         raise SystemExit(f"Cannot start: {error}") from error
-    print(f"Started crawl {crawl_id} of {args.site} (up to {args.max_pages} pages).")
+    print(f"Started {args.mode} crawl {crawl_id} of {args.site} (up to {args.max_pages} pages).")
 
 
 if __name__ == "__main__":

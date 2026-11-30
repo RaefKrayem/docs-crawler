@@ -35,11 +35,13 @@ from docs_crawler.crawler.sites import site_configs
 from docs_crawler.db.models import (
     Base,
     Crawl,
+    CrawlMode,
     DeadLetter,
     Document,
     DocumentEvent,
     Fetch,
     Link,
+    Page,
     RejectedDocument,
 )
 from docs_crawler.testsite.app import ServerSettings, create_app
@@ -78,9 +80,11 @@ class Crawler:
     def jobs(self) -> list[CrawlJob]:
         return [job for job, _ in self.queue]
 
-    def start(self, max_pages: int = 1000, seed: str = f"{BASE}/docs/1") -> int:
+    def start(
+        self, max_pages: int = 1000, seed: str = f"{BASE}/docs/1", mode: CrawlMode = "full"
+    ) -> int:
         config = replace(self.deps.configs["testsite"], seeds=(seed,))
-        crawl_id = start_crawl(self.deps, config, max_pages)
+        crawl_id = start_crawl(self.deps, config, max_pages, mode)
         self.crawl_ids.append(crawl_id)
         return crawl_id
 
@@ -229,7 +233,7 @@ def test_a_second_crawl_finds_the_documents_already_stored(crawler: Crawler) -> 
     crawler.run()
 
     assert crawler.query(Fetch, second) == 5  # every crawl keeps its own raw answers
-    assert crawler.outcomes == Counter({Outcome.KNOWN: 5})  # but no document twice
+    assert crawler.outcomes == Counter({Outcome.UNCHANGED: 5})  # but no document twice
 
 
 # --- jobs that run more than once ---
@@ -299,14 +303,15 @@ def test_a_crash_between_done_and_finished_is_repaired_by_the_copy(
 # --- pages that do not become documents ---
 
 
-def test_an_error_answer_is_stored_and_counted_as_failed(crawler: Crawler) -> None:
+def test_a_missing_page_is_stored_and_marked_removed(crawler: Crawler) -> None:
     crawl_id = crawler.start(seed=f"{BASE}/docs/{PAGES + 1}")  # past the last page: 404
     crawler.run()
 
-    assert crawler.outcomes == Counter({Outcome.HTTP_ERROR: 1})
+    assert crawler.outcomes == Counter({Outcome.REMOVED: 1})
     assert crawler.query(Fetch, crawl_id) == 1
     assert crawler.query(Document, crawl_id) == 0
-    assert_finished(crawler, crawl_id, queued=1, fetched=0, failed=1)
+    assert removed_pages(crawler) == {f"/docs/{PAGES + 1}"}
+    assert_finished(crawler, crawl_id, queued=1, fetched=1, failed=0)  # an answer, not a failure
 
 
 def test_a_page_without_content_is_rejected_with_its_reason(
@@ -566,3 +571,143 @@ def test_an_admin_retry_gives_a_dead_letter_fresh_attempts(
 def test_retrying_a_dead_letter_that_does_not_exist_fails(crawler: Crawler) -> None:
     with pytest.raises(DeadLetterRetryError, match="no dead letter -1"):
         retry_dead_letter(crawler.deps, -1)
+
+
+# --- versions, 304s and removed pages ---
+
+
+def removed_pages(crawler: Crawler) -> set[str]:
+    """Paths of the testsite pages marked removed."""
+    with crawler.deps.session_factory() as session:
+        urls = session.execute(
+            select(Page.url).where(Page.url.startswith(BASE), Page.removed_at.is_not(None))
+        ).scalars()
+        return {url.removeprefix(BASE) for url in urls}
+
+
+def versions(crawler: Crawler, path: str) -> list[tuple[int, str, str]]:
+    """(version, content hash, outbox event) of every stored version of a page."""
+    with crawler.deps.session_factory() as session:
+        rows = session.execute(
+            select(Document.version, Document.content_hash, DocumentEvent.event_type)
+            .join(Page, Page.id == Document.page_id)
+            .join(DocumentEvent, DocumentEvent.document_id == Document.id)
+            .where(Page.url == f"{BASE}{path}")
+            .order_by(Document.version)
+        )
+        return [(row.version, row.content_hash, row.event_type) for row in rows]
+
+
+def test_an_incremental_crawl_downloads_nothing_unchanged_but_reaches_every_page(
+    crawler: Crawler,
+) -> None:
+    crawler.start()
+    crawler.run()
+    crawler.outcomes.clear()
+
+    crawl_id = crawler.start(mode="incremental")
+    crawler.run()
+
+    assert crawler.outcomes == Counter({Outcome.NOT_MODIFIED: ALL_PAGES})
+    with crawler.deps.session_factory() as session:
+        answers = session.execute(
+            select(Fetch.status_code, Fetch.raw_html).where(Fetch.crawl_id == crawl_id)
+        ).all()
+    assert {tuple(answer) for answer in answers} == {(304, None)}
+    assert_finished(crawler, crawl_id, queued=ALL_PAGES, fetched=ALL_PAGES, failed=0)
+
+
+def test_a_changed_page_gets_a_new_version_and_the_old_one_is_kept(
+    crawler: Crawler, testsite: TestClient
+) -> None:
+    crawler.start()
+    crawler.run()
+    testsite.put("/editable/intro", content="The intro was rewritten.")
+    crawler.outcomes.clear()
+
+    crawler.start(mode="incremental")
+    crawler.run()
+
+    assert crawler.outcomes == Counter({Outcome.CHANGED: 1, Outcome.NOT_MODIFIED: ALL_PAGES - 1})
+    (v1, hash1, event1), (v2, hash2, event2) = versions(crawler, "/editable/intro")
+    assert (v1, event1, v2, event2) == (1, "created", 2, "changed")
+    assert hash1 != hash2
+
+
+def test_a_full_crawl_of_unchanged_pages_stores_no_new_version(crawler: Crawler) -> None:
+    crawler.start()
+    crawler.run()
+    crawler.outcomes.clear()
+
+    crawler.start()  # full: every page is downloaded again
+    crawler.run()
+
+    assert crawler.outcomes == Counter({Outcome.UNCHANGED: ALL_PAGES})
+    assert [version for version, _, _ in versions(crawler, "/editable/intro")] == [1]
+
+
+def test_a_deleted_page_is_marked_removed_and_comes_back_when_put_back(
+    crawler: Crawler, testsite: TestClient
+) -> None:
+    crawler.start()
+    crawler.run()
+    testsite.delete("/editable/changelog")
+
+    crawler.start(mode="incremental")
+    crawler.run()
+    assert removed_pages(crawler) == {"/editable/changelog"}
+
+    testsite.put("/editable/changelog", content="The changelog is back.")
+    crawler.outcomes.clear()
+    crawler.start(mode="incremental")
+    crawler.run()
+
+    assert removed_pages(crawler) == set()
+    assert crawler.outcomes[Outcome.CHANGED] == 1  # back with new text: version 2
+
+
+def test_a_full_crawl_marks_the_pages_it_no_longer_sees_removed(
+    crawler: Crawler, session_factory: sessionmaker[Session], redis_client: Redis
+) -> None:
+    crawler.start()
+    crawler.run()
+
+    with TestClient(create_app(ServerSettings(pages=PAGES - 5, latency_ms=0))) as smaller:
+        shrunk = make_crawler(session_factory, redis_client, smaller)
+        try:
+            shrunk.start(max_pages=10)  # capped: it may have missed pages, so nothing
+            shrunk.run()
+            shrunk.start(seed=f"{BASE}/docs/2")  # its own seed: it saw only a corner
+            shrunk.run()
+            assert removed_pages(crawler) == set()
+
+            shrunk.start()  # full, from the site's seeds, not capped: it saw everything
+            shrunk.run()
+        finally:
+            delete_redis_keys(redis_client, shrunk)
+
+    assert removed_pages(crawler) == {f"/docs/{n}" for n in range(PAGES - 4, PAGES + 1)}
+
+
+def test_a_crash_in_an_incremental_crawl_still_follows_the_stored_links(
+    crawler: Crawler,
+) -> None:
+    crawler.start()
+    crawler.run()
+    send = crawler.deps.send
+    calls = 0
+
+    def send_then_crash(job: CrawlJob, delay: float) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:  # page 1 answered 304 and queued one link, then its worker dies
+            raise CrashError
+        send(job, delay)
+
+    crawler.deps = replace(crawler.deps, send=send_then_crash)
+    crawler.outcomes.clear()
+    crawl_id = crawler.start(mode="incremental")
+    crawler.run()
+
+    assert crawler.outcomes[Outcome.RERUN] == 1  # the stored version's links, not the 304's
+    assert_finished(crawler, crawl_id, queued=ALL_PAGES, fetched=ALL_PAGES, failed=0)
