@@ -24,6 +24,10 @@ services:
 
   redis:
     image: redis:8.8
+    # Kept as "redis-server ..." so the image's entrypoint still drops root before starting.
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}  # lets the healthcheck's redis-cli log in
     ports:
       - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     healthcheck:

@@ -36,7 +36,7 @@ three; every setting comes from a `.env` file that git ignores.
 | Service  | Address                                   | Login                                  |
 |----------|-------------------------------------------|----------------------------------------|
 | Postgres | `127.0.0.1:${POSTGRES_PORT}`              | `POSTGRES_USER` / `POSTGRES_PASSWORD`  |
-| Redis    | `127.0.0.1:${REDIS_PORT}`                 | none (reachable from this PC only)     |
+| Redis    | `127.0.0.1:${REDIS_PORT}`                 | `REDIS_PASSWORD`                       |
 | RabbitMQ | `127.0.0.1:${RABBITMQ_PORT}`, web UI on `127.0.0.1:${RABBITMQ_UI_PORT}` | `RABBITMQ_USER` / `RABBITMQ_PASSWORD` |
 
 The ports are published on IPv4 only. Use `127.0.0.1` rather than `localhost`: on Windows,

@@ -12,10 +12,21 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # The only driver installed is psycopg 3. A plain "postgresql://" URL makes SQLAlchemy load
 # psycopg2, which fails later with a confusing import error, so it is rejected up front.
 DATABASE_URL_PREFIX = "postgresql+psycopg://"
+REDIS_URL_PREFIXES = ("redis://", "rediss://")
+BROKER_URL_PREFIXES = ("amqp://", "amqps://")  # RabbitMQ
+HTTP_URL_PREFIXES = ("http://", "https://")
+# Sites must be able to reach whoever runs the crawler (R13): an e-mail or a web page.
+CONTACT_MARKERS = ("mailto:", "http://", "https://")
 
 
 class SettingsError(RuntimeError):
     """A setting is missing or invalid; the message says which one and how to fix it."""
+
+
+def _require_prefix(value: str, prefixes: tuple[str, ...]) -> str:
+    if not value.startswith(prefixes):
+        raise ValueError(f"must start with {' or '.join(map(repr, prefixes))}")
+    return value
 
 
 class Settings(BaseSettings):
@@ -24,13 +35,40 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     database_url: str = Field(min_length=1)
+    redis_url: str = Field(min_length=1)
+    broker_url: str = Field(min_length=1)
+    crawler_user_agent: str = Field(min_length=1)
+    testsite_url: str = Field(min_length=1)
 
     @field_validator("database_url")
     @classmethod
     def _uses_psycopg_driver(cls, value: str) -> str:
-        if not value.startswith(DATABASE_URL_PREFIX):
-            raise ValueError(f"must start with {DATABASE_URL_PREFIX!r}")
+        return _require_prefix(value, (DATABASE_URL_PREFIX,))
+
+    @field_validator("redis_url")
+    @classmethod
+    def _is_redis_url(cls, value: str) -> str:
+        return _require_prefix(value, REDIS_URL_PREFIXES)
+
+    @field_validator("broker_url")
+    @classmethod
+    def _is_amqp_url(cls, value: str) -> str:
+        return _require_prefix(value, BROKER_URL_PREFIXES)
+
+    @field_validator("crawler_user_agent")
+    @classmethod
+    def _names_a_contact(cls, value: str) -> str:
+        if not any(marker in value for marker in CONTACT_MARKERS):
+            raise ValueError(
+                "must name a contact, e.g. 'DocsCrawler/1.0 (+https://…; mailto:you@…)'"
+            )
         return value
+
+    @field_validator("testsite_url")
+    @classmethod
+    def _is_http_url_without_trailing_slash(cls, value: str) -> str:
+        # Stored without the slash, so f"{testsite_url}/docs/1" never has two.
+        return _require_prefix(value, HTTP_URL_PREFIXES).rstrip("/")
 
 
 @lru_cache(maxsize=1)
