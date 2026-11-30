@@ -140,6 +140,17 @@ def test_invalid_settings_stop_the_worker_with_the_reason(monkeypatch: pytest.Mo
         celeryd_init.send(sender="worker@test", instance=None, conf=app.conf, options={})
 
 
+def test_a_job_is_retried_while_the_database_or_redis_is_down() -> None:
+    from redis.exceptions import ConnectionError as RedisConnectionError
+    from sqlalchemy.exc import OperationalError
+
+    task: Any = crawl_page_task  # celery-types does not declare the retry options
+    assert {OperationalError, RedisConnectionError} <= set(task.autoretry_for)
+    assert task.max_retries is None  # as long as the outage lasts
+    assert task.retry_backoff is True
+    assert task.retry_jitter is True
+
+
 def test_the_task_passes_the_attempt_on(monkeypatch: pytest.MonkeyPatch) -> None:
     received: list[CrawlJob] = []
 
