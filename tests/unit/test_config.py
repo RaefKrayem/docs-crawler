@@ -6,60 +6,114 @@ import pytest
 from docs_crawler.config import SettingsError, get_settings
 
 URL = "postgresql+psycopg://crawler:secret@localhost:5432/docs_crawler"
+UA = "DocsCrawler/1.0 (+https://github.com/RaefKrayem/docs-crawler; mailto:you@example.com)"
+VALID = {
+    "DATABASE_URL": URL,
+    "REDIS_URL": "redis://:secret@127.0.0.1:6379/0",
+    "BROKER_URL": "amqp://crawler:secret@127.0.0.1:5672//",
+    "CRAWLER_USER_AGENT": UA,
+    "TESTSITE_URL": "http://127.0.0.1:8080",
+}
 
 
 @pytest.fixture(autouse=True)
 def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
-    """Run each test in an empty folder with no DATABASE_URL, so the real .env is never read."""
+    """Run each test in an empty folder with no settings, so the real .env is never read."""
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("DATABASE_URL", raising=False)
+    for name in VALID:
+        monkeypatch.delenv(name, raising=False)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
 
 
-def write_env_file(text: str) -> None:
-    Path(".env").write_text(text, encoding="utf-8")
+@pytest.fixture
+def valid_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in VALID.items():
+        monkeypatch.setenv(name, value)
 
 
-def test_reads_database_url_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DATABASE_URL", URL)
-    assert get_settings().database_url == URL
+def write_env_file(settings: dict[str, str], extra: str = "") -> None:
+    lines = [f'{name}="{value}"' for name, value in settings.items()]
+    Path(".env").write_text(extra + "\n".join(lines) + "\n", encoding="utf-8")
 
 
-def test_reads_database_url_from_env_file_and_ignores_other_keys() -> None:
-    write_env_file(f"POSTGRES_PASSWORD=x\nDATABASE_URL={URL}\nREDIS_PORT=6379\n")
+@pytest.mark.usefixtures("valid_env")
+def test_reads_every_setting_from_the_environment() -> None:
+    settings = get_settings()
+    assert settings.database_url == URL
+    assert settings.redis_url == VALID["REDIS_URL"]
+    assert settings.broker_url == VALID["BROKER_URL"]
+    assert settings.crawler_user_agent == UA
+    assert settings.testsite_url == VALID["TESTSITE_URL"]
+
+
+def test_reads_env_file_and_ignores_other_keys() -> None:
+    write_env_file(VALID, extra="POSTGRES_PASSWORD=x\nREDIS_PORT=6379\n")
     assert get_settings().database_url == URL
 
 
 def test_environment_variable_wins_over_env_file(monkeypatch: pytest.MonkeyPatch) -> None:
-    write_env_file("DATABASE_URL=postgresql+psycopg://from-file/db\n")
+    write_env_file(VALID | {"DATABASE_URL": "postgresql+psycopg://from-file/db"})
     monkeypatch.setenv("DATABASE_URL", URL)
     assert get_settings().database_url == URL
 
 
+@pytest.mark.usefixtures("valid_env")
 def test_settings_are_read_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DATABASE_URL", URL)
     first = get_settings()
     monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://other/db")
     assert get_settings() is first
 
 
-def test_missing_database_url_names_the_variable_and_the_fix() -> None:
-    with pytest.raises(SettingsError, match=r"DATABASE_URL: Field required.*\.env\.example"):
+def test_missing_settings_are_all_named_with_the_fix() -> None:
+    with pytest.raises(
+        SettingsError, match=r"DATABASE_URL: Field required.*\.env\.example"
+    ) as error:
+        get_settings()
+    for name in VALID:
+        assert f"{name}: Field required" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        pytest.param("DATABASE_URL", "", id="database-empty"),
+        pytest.param("DATABASE_URL", "postgresql://crawler@localhost/db", id="database-no-driver"),
+        pytest.param("DATABASE_URL", "postgresql+psycopg2://crawler@localhost/db", id="psycopg2"),
+        pytest.param("DATABASE_URL", "sqlite:///crawler.db", id="other-database"),
+        pytest.param("REDIS_URL", "127.0.0.1:6379", id="redis-no-scheme"),
+        pytest.param("BROKER_URL", "redis://127.0.0.1:6379/0", id="broker-not-rabbitmq"),
+        pytest.param("TESTSITE_URL", "127.0.0.1:8080", id="testsite-no-scheme"),
+        pytest.param("CRAWLER_USER_AGENT", "DocsCrawler/1.0", id="user-agent-no-contact"),
+        pytest.param("CRAWLER_USER_AGENT", "DocsCrawler/1.0 (you@example.com)", id="bare-email"),
+    ],
+)
+@pytest.mark.usefixtures("valid_env")
+def test_rejects_an_invalid_value_and_names_it(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv(name, value)
+    with pytest.raises(SettingsError, match=name):
         get_settings()
 
 
 @pytest.mark.parametrize(
-    "url",
+    "user_agent",
     [
-        pytest.param("", id="empty"),
-        pytest.param("postgresql://crawler@localhost/db", id="no-driver"),
-        pytest.param("postgresql+psycopg2://crawler@localhost/db", id="psycopg2"),
-        pytest.param("sqlite:///crawler.db", id="other-database"),
+        pytest.param("DocsCrawler/1.0 (mailto:you@example.com)", id="email"),
+        pytest.param("DocsCrawler/1.0 (+https://example.com/crawler)", id="web-page"),
     ],
 )
-def test_rejects_urls_without_the_psycopg_driver(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
-    monkeypatch.setenv("DATABASE_URL", url)
-    with pytest.raises(SettingsError, match="DATABASE_URL"):
-        get_settings()
+@pytest.mark.usefixtures("valid_env")
+def test_accepts_an_email_or_a_web_page_as_contact(
+    monkeypatch: pytest.MonkeyPatch, user_agent: str
+) -> None:
+    monkeypatch.setenv("CRAWLER_USER_AGENT", user_agent)
+    assert get_settings().crawler_user_agent == user_agent
+
+
+@pytest.mark.usefixtures("valid_env")
+def test_testsite_url_loses_its_trailing_slash(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TESTSITE_URL", "http://testsite:8000/")
+    assert get_settings().testsite_url == "http://testsite:8000"
