@@ -156,7 +156,9 @@ def start_crawl(deps: PipelineDeps, config: SiteConfig, max_pages: int) -> int:
     if blocked:
         raise SeedBlockedError(f"robots.txt does not allow the seed {', '.join(blocked)}")
     with deps.session_factory.begin() as session:
-        crawl_id = create_crawl(session, "full")
+        crawl_id = create_crawl(
+            session, site=config.site, mode="full", max_pages=max_pages, seeds=config.seeds
+        )
     try:
         for seed in config.seeds:
             if deps.frontier.claim(crawl_id, seed, max_pages) is Claim.NEW:

@@ -7,9 +7,10 @@ These functions never commit: the caller owns the transaction (one per page).
 
 import uuid
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -35,13 +36,23 @@ from docs_crawler.processing.blocks import (
     ParagraphBlock,
     TableBlock,
 )
+from docs_crawler.processing.change import NOT_MODIFIED
 from docs_crawler.processing.clean import Site
 from docs_crawler.processing.schema import CleanDocument
 
 
-def create_crawl(session: Session, mode: CrawlMode) -> int:
+def create_crawl(
+    session: Session, *, site: Site, mode: CrawlMode, max_pages: int, seeds: Sequence[str]
+) -> int:
     """Create a crawl that is running from now on, and return its id."""
-    crawl = Crawl(mode=mode, status="running", started_at=datetime.now(UTC))
+    crawl = Crawl(
+        site=site,
+        mode=mode,
+        max_pages=max_pages,
+        seeds=list(seeds),
+        status="running",
+        started_at=datetime.now(UTC),
+    )
     session.add(crawl)
     session.flush()  # assigns the id
     return crawl.id
@@ -85,6 +96,90 @@ def save_document(session: Session, page_id: int, document: CleanDocument) -> bo
         .returning(Document.id)
     ).scalar_one_or_none()
     return inserted is not None
+
+
+@dataclass(frozen=True)
+class LatestVersion:
+    """The newest stored version of a page: what a re-crawl is compared with."""
+
+    id: uuid.UUID
+    version: int
+    content_hash: str
+
+
+def latest_document(session: Session, page_id: int) -> LatestVersion | None:
+    """Return the page's newest version, or None if it was never stored."""
+    row = session.execute(
+        select(Document.id, Document.version, Document.content_hash)
+        .where(Document.page_id == page_id)
+        .order_by(Document.version.desc())
+        .limit(1)
+    ).one_or_none()
+    return None if row is None else LatestVersion(row.id, row.version, row.content_hash)
+
+
+def document_links(session: Session, document_id: uuid.UUID) -> list[FoundLink]:
+    """Return a stored version's links, e.g. to follow them when the page answers 304."""
+    rows = session.execute(
+        select(Link.target_url, Link.text).where(Link.document_id == document_id).order_by(Link.id)
+    )
+    return [FoundLink(target_url=row.target_url, text=row.text) for row in rows]
+
+
+def page_validators(session: Session, page_id: int) -> tuple[str | None, str | None]:
+    """Return the ETag and Last-Modified from the page's last 2xx answer."""
+    row = session.execute(select(Page.etag, Page.last_modified).where(Page.id == page_id)).one()
+    return row.etag, row.last_modified
+
+
+def update_page_after_fetch(session: Session, page_id: int, answer: FetchResult) -> None:
+    """Record a fetch on the page itself.
+
+    A 2xx answer brings new validators for the next conditional request. A 2xx or a 304
+    means the page exists, so a page that was marked removed and came back is not anymore.
+    """
+    values: dict[str, object] = {"last_crawled_at": answer.fetched_at}
+    if 200 <= answer.status < 300:
+        values |= {"etag": answer.etag, "last_modified": answer.last_modified}
+    if 200 <= answer.status < 300 or answer.status == NOT_MODIFIED:
+        values["removed_at"] = None
+    session.execute(update(Page).where(Page.id == page_id).values(values))
+
+
+def mark_page_removed(session: Session, page_id: int, at: datetime) -> None:
+    """Mark a page removed (never deleted); a page already marked keeps its first date."""
+    session.execute(
+        update(Page).where(Page.id == page_id, Page.removed_at.is_(None)).values(removed_at=at)
+    )
+
+
+def get_crawl(session: Session, crawl_id: int) -> Crawl:
+    return session.get_one(Crawl, crawl_id)
+
+
+def mark_unseen_pages_removed(session: Session, crawl: Crawl, prefixes: Sequence[str]) -> int:
+    """Mark removed the site's pages under `prefixes` that this crawl did not see.
+
+    Only for a crawl that saw the whole site (see `Crawl.seeds`). A page counts as seen if
+    the crawl fetched it or gave up on it (a dead letter): a page that failed to answer is
+    not gone. Returns how many pages were marked.
+    """
+    under_prefixes = or_(*(Page.url.startswith(prefix, autoescape=True) for prefix in prefixes))
+    fetched = select(Fetch.page_id).where(Fetch.crawl_id == crawl.id)
+    given_up = select(DeadLetter.url).where(DeadLetter.crawl_id == crawl.id)
+    result = session.execute(
+        update(Page)
+        .where(
+            Page.site == crawl.site,
+            Page.removed_at.is_(None),
+            under_prefixes,
+            Page.id.not_in(fetched),
+            Page.url.not_in(given_up),
+        )
+        .values(removed_at=func.now())
+        .returning(Page.id)
+    )
+    return len(result.all())
 
 
 def save_fetch(session: Session, *, crawl_id: int, page_id: int, result: FetchResult) -> bool:
