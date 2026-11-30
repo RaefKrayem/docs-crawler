@@ -15,7 +15,9 @@ from docs_crawler.processing.blocks import (
     TableBlock,
 )
 
-Site = Literal["mdn", "python_docs", "devdocs"]
+# "testsite" is the local test server (docs_crawler.testsite): every failure, versioning and
+# scaling demo crawls it, so real sites never see those requests.
+Site = Literal["mdn", "python_docs", "devdocs", "testsite"]
 
 # CSS selector of the element that holds the article on each site. Everything outside it
 # (menus, sidebars, footers) is ignored. Checked against the saved fixtures.
@@ -23,6 +25,7 @@ CONTENT_SELECTORS: dict[Site, str] = {
     "mdn": "main#content",
     "python_docs": 'div.body[role="main"]',
     "devdocs": "div._page",
+    "testsite": "main#content",
 }
 
 # Elements inside the content area that are never article text. Python docs put real
