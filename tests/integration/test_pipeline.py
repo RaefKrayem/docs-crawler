@@ -44,7 +44,9 @@ from docs_crawler.testsite.app import ServerSettings, create_app
 pytestmark = pytest.mark.integration
 
 PAGES = 30
-ALL_PAGES = PAGES  # page 1 also links to /docs/hidden/1, which robots.txt keeps out
+# Page 1 also links to the two editable pages, and to /docs/hidden/1, which robots.txt
+# keeps out.
+ALL_PAGES = PAGES + 2
 BASE = "http://testserver"  # where TestClient serves the testsite
 HIDDEN = f"{BASE}/docs/hidden/1"
 UA = "DocsCrawler/1.0 (+https://github.com/RaefKrayem/docs-crawler)"
@@ -397,7 +399,7 @@ def test_a_page_robots_txt_disallows_is_never_fetched(crawler: Crawler) -> None:
         ).scalar_one()
     assert hidden == 0
     assert not crawler.deps.frontier.is_done(crawl_id, HIDDEN)  # never even queued
-    assert_finished(crawler, crawl_id, queued=PAGES, fetched=PAGES, failed=0)
+    assert_finished(crawler, crawl_id, queued=ALL_PAGES, fetched=ALL_PAGES, failed=0)
 
 
 def test_a_seed_robots_txt_disallows_starts_no_crawl(
