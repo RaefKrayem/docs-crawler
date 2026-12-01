@@ -371,6 +371,23 @@ or `VIEWER_USERNAME` / `VIEWER_PASSWORD` from `.env`.
 A viewer does not see these. Hiding them is only a convenience: the API itself answers 403 to
 a viewer.
 
+**Search** (both roles): words in websearch syntax (`"exact phrase"`, `or`, `-word`), an
+optional site filter, ranked results with the matches highlighted. The query and the filter
+are kept in the address, so a search can be shared and the Back button works.
+
+**A document page** (open one from the search):
+
+- the title, site, version, crawl time, the source URL, the site's own fields (for example the
+  Python module), and a **removed** badge when the page is gone;
+- the cleaned content block by block: headings, paragraphs, lists, code, and **tables as real
+  tables**;
+- **Versions:** every stored version with its time and content hash; click one to read it;
+- **Linked from:** the stored pages that link here;
+- the raw HTML of the latest fetch, loaded only when opened.
+
+All page text is shown as text. The one exception is the search highlights: the API escapes
+the text before it adds the `<mark>` tags, and the UI lets nothing but `<mark>` through.
+
 **How it is served:** the `ui` container is nginx with the built app (`ui/Dockerfile`). It
 passes `/api` on to the `api` service unchanged (`ui/nginx.conf`), so the app and the API
 share one origin and the browser sends the session cookies with every call. nginx also sends
