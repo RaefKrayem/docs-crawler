@@ -1,7 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
+import { DeadLetters } from "../admin/DeadLetters";
+import { StartCrawl } from "../admin/StartCrawl";
 import { api, REFRESH_EVERY_MS } from "../api";
+import { useMe } from "../auth";
 import { formatTime, siteLabel } from "../format";
 import { CRAWLS } from "../queryKeys";
 import type { CrawlDetail, CrawlSummary, Health } from "../types";
@@ -153,14 +156,18 @@ function CrawlPanel({ id, onClose }: { id: number; onClose: () => void }) {
 }
 
 export function Dashboard() {
+  const me = useMe();
   const [selected, setSelected] = useState<number | null>(null);
+  const isAdmin = me.data?.role === "admin";
   return (
     <>
       <h1>Dashboard</h1>
       <HealthStrip />
+      {isAdmin && <StartCrawl onStarted={(crawl) => setSelected(crawl.id)} />}
       <h2>Crawls</h2>
       <CrawlsTable selected={selected} onSelect={setSelected} />
       {selected !== null && <CrawlPanel id={selected} onClose={() => setSelected(null)} />}
+      {isAdmin && <DeadLetters />}
     </>
   );
 }

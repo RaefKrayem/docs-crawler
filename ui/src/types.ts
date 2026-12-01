@@ -58,6 +58,12 @@ export interface DeadLetter {
   retried_at: string | null;
 }
 
+export interface Retried {
+  dead_letter_id: number;
+  crawl_id: number;
+  url: string;
+}
+
 export interface DocumentSummary {
   id: string;
   page_id: number;

@@ -53,3 +53,9 @@ button.link { border: none; background: none; padding: 0; color: var(--accent); 
 .panel h2 { margin: 0; }
 .counts { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 1.5rem; }
 
+.start-crawl { display: flex; flex-wrap: wrap; gap: 1rem; align-items: end; margin-top: 1rem; padding: 0.8rem 1rem; background: white; border: 1px solid var(--line); border-radius: 6px; }
+.start-crawl h2 { width: 100%; margin: 0; }
+.start-crawl label { display: grid; gap: 0.3rem; }
+.start-crawl fieldset { display: flex; gap: 0.8rem; border: none; padding: 0; margin: 0; }
+.start-crawl fieldset label { display: flex; align-items: center; gap: 0.3rem; }
+.start-crawl p { width: 100%; margin: 0; }
