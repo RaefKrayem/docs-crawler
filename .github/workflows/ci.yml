@@ -100,6 +100,8 @@ jobs:
       - run: docker compose build
       - name: The image imports the app and runs as a non-root user
         run: docker compose run --rm --no-deps worker sh -c 'python -c "import docs_crawler" && test "$(id -u)" != 0'
+      - name: The UI's nginx configuration is valid
+        run: docker compose run --rm --no-deps ui nginx -t
   ui:
     runs-on: ubuntu-latest
     defaults:
