@@ -1,0 +1,113 @@
+"""What only an admin may do: start crawls, and look at and retry dead letters."""
+
+from datetime import datetime
+from typing import Annotated
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from docs_crawler.api.deps import AdminDep, PipelineDep, SessionDep
+from docs_crawler.api.routes.crawls import CrawlSummary
+from docs_crawler.crawler.pipeline import (
+    BrowserNotConfiguredError,
+    DeadLetterAlreadyRetriedError,
+    DeadLetterNotFoundError,
+    SeedBlockedError,
+    retry_dead_letter,
+    start_crawl,
+)
+from docs_crawler.db.models import Crawl, CrawlMode, DeadLetter
+from docs_crawler.processing.clean import Site
+
+router = APIRouter()
+ADMIN_ONLY = "Admin only."
+
+
+class NewCrawl(BaseModel):
+    site: Site = Field(examples=["python_docs"])
+    mode: CrawlMode = "full"
+    max_pages: int | None = Field(
+        default=None, ge=1, description="Stop after this many pages (default: the site's cap)"
+    )
+
+
+class DeadLetterOut(BaseModel):
+    id: int
+    crawl_id: int
+    url: str
+    last_error: str
+    attempts: int
+    created_at: datetime
+    retried_at: datetime | None
+
+
+class Retried(BaseModel):
+    dead_letter_id: int
+    crawl_id: int
+    url: str
+
+
+@router.post(
+    "/crawls",
+    status_code=201,
+    tags=["crawls"],
+    summary="Start a crawl of one site",
+    description=f"{ADMIN_ONLY} The site's seeds are queued for the workers. 409 if the site "
+    "cannot be crawled now (a seed blocked by robots.txt, or no browser for a site that "
+    "needs one); 422 for a page cap above the site's own.",
+)
+def create_crawl(
+    new: NewCrawl, session: SessionDep, deps: PipelineDep, admin: AdminDep
+) -> CrawlSummary:
+    config = deps.configs[new.site]
+    if new.max_pages is not None and new.max_pages > config.max_pages:
+        raise HTTPException(422, f"max_pages can be at most {config.max_pages} for {new.site}.")
+    try:
+        crawl_id = start_crawl(deps, config, new.max_pages or config.max_pages, new.mode)
+    except (SeedBlockedError, BrowserNotConfiguredError) as error:
+        raise HTTPException(409, str(error)) from error
+    return CrawlSummary.model_validate(session.get_one(Crawl, crawl_id), from_attributes=True)
+
+
+@router.get(
+    "/dlq",
+    tags=["dead letters"],
+    summary="URLs that kept failing",
+    description=f"{ADMIN_ONLY} Newest first; filter by crawl, or by whether they were sent back.",
+)
+def list_dead_letters(
+    session: SessionDep,
+    admin: AdminDep,
+    crawl_id: int | None = None,
+    retried: bool | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> list[DeadLetterOut]:
+    query = select(DeadLetter).order_by(DeadLetter.id.desc()).limit(limit)
+    if crawl_id is not None:
+        query = query.where(DeadLetter.crawl_id == crawl_id)
+    if retried is not None:
+        sent_back = DeadLetter.retried_at.is_not(None)
+        query = query.where(sent_back if retried else ~sent_back)
+    return [
+        DeadLetterOut.model_validate(letter, from_attributes=True)
+        for letter in session.execute(query).scalars()
+    ]
+
+
+@router.post(
+    "/dlq/{dead_letter_id}/retry",
+    status_code=202,
+    tags=["dead letters"],
+    summary="Send a dead letter's URL back for a fresh set of attempts",
+    description=f"{ADMIN_ONLY} Its crawl runs again until the job ends. 409 if it was "
+    "already sent back and has not ended yet.",
+)
+def retry(dead_letter_id: int, deps: PipelineDep, admin: AdminDep) -> Retried:
+    try:
+        job = retry_dead_letter(deps, dead_letter_id)
+    except DeadLetterNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
+    except DeadLetterAlreadyRetriedError as error:
+        raise HTTPException(409, str(error)) from error
+    return Retried(dead_letter_id=dead_letter_id, crawl_id=job.crawl_id, url=job.url)

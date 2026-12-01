@@ -12,11 +12,12 @@ from fastapi import FastAPI
 from redis import Redis
 
 from docs_crawler.api.health_probe import LiveProbe
-from docs_crawler.api.routes import auth, crawls, documents, health, search
+from docs_crawler.api.routes import admin, auth, crawls, documents, health, search
 from docs_crawler.api.settings import ApiSettings, get_api_settings
 from docs_crawler.config import get_settings
 from docs_crawler.db.session import create_db_engine, create_session_factory
 from docs_crawler.worker.app import use_broker_from_settings
+from docs_crawler.worker.tasks import worker_deps
 
 API_PREFIX = "/api"
 TAGS = [
@@ -24,7 +25,8 @@ TAGS = [
     {"name": "auth", "description": "Log in and out. Sessions live in HttpOnly cookies."},
     {"name": "search", "description": "Full-text search with highlighted snippets."},
     {"name": "documents", "description": "Cleaned pages, their versions and raw HTML."},
-    {"name": "crawls", "description": "Crawls and their progress."},
+    {"name": "crawls", "description": "Crawls and their progress; admins start them."},
+    {"name": "dead letters", "description": "URLs that kept failing; admins retry them."},
 ]
 
 
@@ -39,6 +41,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.session_factory = session_factory
     app.state.redis = redis
     app.state.health_probe = LiveProbe(session_factory, redis, settings.broker_url)
+    app.state.pipeline_deps = worker_deps()  # what a worker uses to queue jobs
     with session_factory.begin() as session:
         auth.seed_users(session, app.state.api_settings)
     yield
@@ -63,6 +66,6 @@ def create_app(api_settings: ApiSettings | None = None) -> FastAPI:
     app.state.api_settings = api_settings or get_api_settings()
     app.include_router(health.router, prefix=API_PREFIX)
     app.include_router(auth.router, prefix=API_PREFIX)
-    for router in (search.router, documents.router, crawls.router):
+    for router in (search.router, documents.router, crawls.router, admin.router):
         app.include_router(router, prefix=API_PREFIX)
     return app
