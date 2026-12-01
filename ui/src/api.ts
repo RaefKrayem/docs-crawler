@@ -66,6 +66,9 @@ async function errorMessage(response: Response): Promise<string> {
   return `${response.status} ${response.statusText}`;
 }
 
+/** How often live views (the dashboard) ask the API again. */
+export const REFRESH_EVERY_MS = 2000;
+
 export const api = {
   get: <T>(path: string) => request<T>("GET", path),
   post: <T>(path: string, body?: unknown) => request<T>("POST", path, body),
