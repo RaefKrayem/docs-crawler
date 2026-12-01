@@ -69,6 +69,37 @@ Watch it work:
 - the RabbitMQ web UI, queue `celery`: jobs waiting and in progress
 - the `crawls` table: `status` becomes `finished`, with the queued, fetched and failed counts
 
+## The real sites
+
+Three documentation sites, one theme (programming documentation):
+
+| Site | What is crawled | How | Pages | Takes about |
+|---|---|---|---|---|
+| `mdn` (static) | MDN's JavaScript, HTML and HTTP reference sections | HTTP | up to 300 | 5 minutes |
+| `python_docs` (paginated) | `docs.python.org/3/`, following each page's "Next" link | HTTP | up to 800 (about 570) | 10 minutes |
+| `devdocs` (JavaScript) | the Python and JavaScript docs | a shared headless browser | up to 250 | coming next |
+
+Every real site gets at most one request per second, all workers together, and obeys its
+robots.txt. Put your real contact address in `CRAWLER_USER_AGENT` in `.env` first: sites
+must be able to reach whoever runs the crawler. See `docs/compliance.md` for each site's
+rules and licence.
+
+```
+docker compose exec worker python -m docs_crawler.start_crawl python_docs
+docker compose exec worker python -m docs_crawler.start_crawl mdn
+```
+
+All crawls share one queue, so a crawl started while a long one runs waits behind it.
+More workers do not make one site faster (its rate limit decides); they help when
+several sites are crawled.
+
+When a crawl has finished, check it: robots.txt violations (there must be none), the
+busiest second and the smallest gap between requests, and why documents were rejected:
+
+```
+docker compose exec worker python -m docs_crawler.check_crawl 12 13
+```
+
 ## Scale the workers
 
 Each worker is its own container. Workers share only the queue (RabbitMQ), the database
