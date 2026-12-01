@@ -1,5 +1,6 @@
 """The crawl task: one message on the queue is one URL to crawl."""
 
+import logging
 from dataclasses import asdict
 from functools import cache
 from typing import TypeIs, get_args
@@ -12,7 +13,13 @@ from sqlalchemy.exc import OperationalError
 from docs_crawler.config import get_settings
 from docs_crawler.crawler.fetch import make_client
 from docs_crawler.crawler.frontier import Frontier
-from docs_crawler.crawler.pipeline import CrawlJob, PipelineDeps, RetryPolicy, crawl_page
+from docs_crawler.crawler.pipeline import (
+    CrawlJob,
+    PipelineDeps,
+    RetryPolicy,
+    crawl_page,
+    give_up,
+)
 from docs_crawler.crawler.ratelimit import RateLimiter
 from docs_crawler.crawler.robots_cache import RobotsCache
 from docs_crawler.crawler.sites import site_configs
@@ -22,6 +29,7 @@ from docs_crawler.processing.clean import Site
 from docs_crawler.worker.app import app
 
 TASK_NAME = "docs_crawler.crawl_page"
+logger = logging.getLogger(__name__)
 
 
 # Errors that mean Postgres or Redis is unreachable for now. Celery runs the job again
@@ -53,7 +61,14 @@ def crawl_page_task(
     if not is_mode(mode):
         raise ValueError(f"unknown crawl mode {mode!r} in a crawl job")
     job = CrawlJob(crawl_id, site, url, depth, max_pages, attempt, mode)
-    return str(crawl_page(job, worker_deps()).outcome)
+    deps = worker_deps()
+    try:
+        return str(crawl_page(job, deps).outcome)
+    except INFRA_ERRORS:
+        raise  # Celery tries again later (autoretry_for)
+    except Exception as error:  # the task boundary: nothing above it can do better
+        logger.exception("crawl=%s url=%s failed unexpectedly", job.crawl_id, job.url)
+        return str(give_up(job, deps, error).outcome)
 
 
 def is_site(value: str) -> TypeIs[Site]:

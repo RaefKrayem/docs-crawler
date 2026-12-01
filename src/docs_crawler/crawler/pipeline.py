@@ -380,6 +380,18 @@ def _retry_later(
     return _log(job, PageResult(Outcome.RETRY))
 
 
+def give_up(job: CrawlJob, deps: PipelineDeps, error: Exception) -> PageResult:
+    """Dead-letter a job that failed in a way the pipeline does not handle (a bug).
+
+    Without this the queue would drop the job and its crawl would wait for it forever.
+    As a dead letter, the URL is finished, counted as failed, and can be retried by an
+    admin once the cause is fixed.
+    """
+    return _dead_letter(
+        job, deps, f"unexpected {type(error).__name__}: {error}", attempts=job.attempt + 1
+    )
+
+
 def _dead_letter(job: CrawlJob, deps: PipelineDeps, reason: str, *, attempts: int) -> PageResult:
     """Give up on the URL: store it as a dead letter, counted as failed once."""
     with deps.session_factory.begin() as session:

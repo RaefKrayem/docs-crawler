@@ -164,3 +164,38 @@ def test_the_task_passes_the_attempt_on(monkeypatch: pytest.MonkeyPatch) -> None
     crawl_page_task(**(asdict(JOB) | {"attempt": 2}))
 
     assert received[0].attempt == 2
+
+
+def test_an_unexpected_error_becomes_a_dead_letter_instead_of_a_lost_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    given_up: list[tuple[CrawlJob, Exception]] = []
+
+    def broken(job: CrawlJob, deps: PipelineDeps) -> PageResult:
+        raise KeyError("a bug")
+
+    def fake_give_up(job: CrawlJob, deps: PipelineDeps, error: Exception) -> PageResult:
+        given_up.append((job, error))
+        return PageResult(Outcome.DEAD_LETTER)
+
+    monkeypatch.setattr(tasks, "crawl_page", broken)
+    monkeypatch.setattr(tasks, "give_up", fake_give_up)
+    monkeypatch.setattr(tasks, "worker_deps", lambda: object())
+
+    assert crawl_page_task(**asdict(JOB)) == "dead-letter"
+    [(job, error)] = given_up
+    assert (job, type(error)) == (JOB, KeyError)
+
+
+def test_a_database_outage_still_goes_to_celery_to_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sqlalchemy.exc import OperationalError
+
+    def database_down(job: CrawlJob, deps: PipelineDeps) -> PageResult:
+        raise OperationalError("SELECT 1", {}, ConnectionError("down"))
+
+    monkeypatch.setattr(tasks, "crawl_page", database_down)
+    monkeypatch.setattr(tasks, "give_up", lambda *_: pytest.fail("must not give up"))
+    monkeypatch.setattr(tasks, "worker_deps", lambda: object())
+
+    with pytest.raises(OperationalError):
+        crawl_page_task.run(**asdict(JOB))  # run(): the function itself, without Celery's retry
