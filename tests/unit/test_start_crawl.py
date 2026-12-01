@@ -25,7 +25,7 @@ def test_a_page_cap_outside_the_sites_limits_is_refused(
     assert f"between 1 and {SITE_CAP}" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("argv", [["devdocs"], [], ["testsite", "--max-pages", "ten"]])
+@pytest.mark.parametrize("argv", [["nowhere"], [], ["testsite", "--max-pages", "ten"]])
 def test_an_unknown_site_or_a_bad_number_is_refused(argv: list[str]) -> None:
     with pytest.raises(SystemExit):
         parse_args(argv, CONFIGS)

@@ -109,7 +109,7 @@ def test_a_broken_config_fails_when_it_is_built(changes: dict[str, object], mess
 # --- the real sites ---
 
 CONFIGS = site_configs("http://testsite:8000", 20.0)
-REAL_SITES: list[Site] = ["mdn", "python_docs"]
+REAL_SITES: list[Site] = ["mdn", "python_docs", "devdocs"]
 ROBOTS = Path(__file__).parent.parent / "fixtures" / "robots"
 UA = "DocsCrawler/1.0 (+https://github.com/RaefKrayem/docs-crawler; mailto:you@example.com)"
 
@@ -152,3 +152,26 @@ def test_only_the_python_docs_follow_next_links_and_only_the_current_version() -
     assert in_scope("https://docs.python.org/3/library/json.html", 500, python)
     assert not in_scope("https://docs.python.org/3.9/library/json.html", 1, python)
     assert not saved_robots("python_docs").allows("https://docs.python.org/3.9/", UA)
+
+
+def test_devdocs_is_rendered_in_the_browser_more_slowly() -> None:
+    devdocs = CONFIGS["devdocs"]
+    assert (devdocs.render, devdocs.wait_for, devdocs.not_found) == (
+        "browser",
+        "div._page h1",
+        "._error",
+    )
+    assert devdocs.requests_per_second <= 1 / 3
+    assert devdocs.seeds == ("https://devdocs.io/python~3.15/", "https://devdocs.io/javascript/")
+    assert in_scope("https://devdocs.io/python~3.15/library/json", 2, devdocs)
+    assert not in_scope("https://devdocs.io/python~3.9/library/json", 2, devdocs)
+    assert not saved_robots("devdocs").allows("https://devdocs.io/settings", UA)
+
+
+def test_only_devdocs_needs_the_browser() -> None:
+    assert {site for site, config in CONFIGS.items() if config.render == "browser"} == {"devdocs"}
+
+
+def test_a_browser_site_without_a_selector_to_wait_for_is_refused() -> None:
+    with pytest.raises(ValueError, match="wait_for"):
+        make_config(render="browser")

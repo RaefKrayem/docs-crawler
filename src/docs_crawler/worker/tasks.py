@@ -11,6 +11,7 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy.exc import OperationalError
 
 from docs_crawler.config import get_settings
+from docs_crawler.crawler.browser_fetch import BrowserFetcher
 from docs_crawler.crawler.fetch import make_client
 from docs_crawler.crawler.frontier import Frontier
 from docs_crawler.crawler.pipeline import (
@@ -108,4 +109,9 @@ def worker_deps() -> PipelineDeps:
         limiter=limiter,
         user_agent=settings.crawler_user_agent,
         retry=RetryPolicy(max_attempts=settings.crawler_max_attempts),
+        browser=(
+            BrowserFetcher(settings.browser_url, settings.crawler_user_agent)
+            if settings.browser_url
+            else None
+        ),
     )
