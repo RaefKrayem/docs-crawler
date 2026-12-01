@@ -8,12 +8,18 @@ crawls. Redis tests use crawl ids no real crawl has and delete their keys afterw
 
 import random
 from collections.abc import Iterator
+from uuid import uuid4
 
 import pytest
+from fastapi.testclient import TestClient
 from redis import Redis
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
+from docs_crawler.api.app import create_app
+from docs_crawler.api.deps import get_redis, get_session
+from docs_crawler.api.routes.auth import seed_users
+from docs_crawler.api.settings import ApiSettings
 from docs_crawler.config import get_settings
 from docs_crawler.crawler.frontier import Frontier
 from docs_crawler.db.session import create_db_engine
@@ -61,3 +67,29 @@ def crawl_id(redis_client: Redis) -> Iterator[int]:
     keys = list(redis_client.scan_iter(f"crawl:{crawl_id}:*"))
     if keys:
         redis_client.delete(*keys)
+
+
+# --- the API, with a logged-in viewer ---
+
+API_SETTINGS = ApiSettings(
+    jwt_secret="s" * 32,
+    admin_username=f"admin-{uuid4().hex[:8]}",
+    admin_password="admin-password-1",
+    viewer_username=f"viewer-{uuid4().hex[:8]}",
+    viewer_password="viewer-password-1",
+)
+
+
+@pytest.fixture
+def viewer(session: Session, redis_client: Redis) -> Iterator[TestClient]:
+    """The API on the test's rolled-back session, logged in as a viewer."""
+    app = create_app(API_SETTINGS)
+    app.dependency_overrides[get_session] = lambda: session
+    app.dependency_overrides[get_redis] = lambda: redis_client
+    seed_users(session, API_SETTINGS)
+    session.flush()
+    client = TestClient(app)
+    login = {"username": API_SETTINGS.viewer_username, "password": "viewer-password-1"}
+    assert client.post("/api/auth/login", json=login).status_code == 200
+    yield client
+    redis_client.delete(f"ratelimit:login:{API_SETTINGS.viewer_username}")
