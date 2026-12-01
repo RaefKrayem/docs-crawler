@@ -32,6 +32,8 @@ class SiteConfig:
     # `requests_per_second`, after an initial `burst` of back-to-back requests.
     requests_per_second: float
     burst: int = DEFAULT_BURST
+    # Also follow each page's "next" link: the pagination of a site like the Python docs.
+    follow_next: bool = False
 
     def __post_init__(self) -> None:
         if not self.seeds or not self.allowed_prefixes:

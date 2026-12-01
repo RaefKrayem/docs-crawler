@@ -245,7 +245,7 @@ def crawl_page(job: CrawlJob, deps: PipelineDeps) -> PageResult:
             if saved.raw_html is None and saved.status_code == NOT_MODIFIED:
                 rerun_links = _stored_links(session, latest)
             else:
-                rerun_links = _links(job, saved.raw_html, saved.final_url)
+                rerun_links = _links(job, deps, saved.raw_html, saved.final_url)
         validators = page_validators(session, page_id)
 
     if saved is not None:
@@ -270,7 +270,7 @@ def crawl_page(job: CrawlJob, deps: PipelineDeps) -> PageResult:
         retry_after = retry.parse_retry_after(answer.retry_after, answer.fetched_at)
         return _retry_later(job, deps, f"HTTP {answer.status}", retry_after=retry_after)
 
-    links = _links(job, answer.html, answer.final_url)
+    links = _links(job, deps, answer.html, answer.final_url)
     with deps.session_factory.begin() as session:
         if answer.status == NOT_MODIFIED:
             links = _stored_links(session, latest)  # nothing downloaded: follow the old links
@@ -407,12 +407,15 @@ def _stored_links(session: Session, latest: LatestVersion | None) -> list[Link]:
     return [] if latest is None else document_links(session, latest.id)
 
 
-def _links(job: CrawlJob, html: str | None, final_url: str) -> list[Link]:
-    """The article's links, or none if the page has no HTML or no content area."""
+def _links(job: CrawlJob, deps: PipelineDeps, html: str | None, final_url: str) -> list[Link]:
+    """The article's links (and its "next" link if the site paginates), or none if the
+    page has no HTML or no content area.
+    """
     if html is None:
         return []
     try:
-        return extract_links(html, final_url, job.site)
+        follow_next = deps.configs[job.site].follow_next
+        return extract_links(html, final_url, job.site, follow_next=follow_next)
     except ContentNotFoundError:
         return []
 
