@@ -70,7 +70,10 @@ services:
     volumes:
       - rabbitmq-data:/var/lib/rabbitmq
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      # Wait for the server to create its Erlang cookie first. The check runs as root with
+      # HOME=/var/lib/rabbitmq, so on a new volume it would create the cookie itself, owned
+      # by root; the server (user rabbitmq) then cannot read it and crashes once.
+      test: ["CMD-SHELL", "test -f /var/lib/rabbitmq/.erlang.cookie && rabbitmq-diagnostics -q ping"]
       interval: 10s
       timeout: 10s
       retries: 10
