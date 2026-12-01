@@ -31,11 +31,13 @@ from docs_crawler.processing.clean import Site
 
 CrawlMode = Literal["full", "incremental"]
 EventType = Literal["created", "changed"]
+Role = Literal["admin", "viewer"]
 
 SITES: Final = get_args(Site)
 CRAWL_MODES: Final = get_args(CrawlMode)
 CRAWL_STATUSES: Final = ("pending", "running", "finished", "failed")
 EVENT_TYPES: Final = get_args(EventType)
+ROLES: Final = get_args(Role)
 
 # Fixed names for every constraint and index, so Alembic migrations can refer to them
 # (and drop them) by a name that does not change between databases.
@@ -233,3 +235,31 @@ class DocumentEvent(Base):
     event_type: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = created_now()
     processed_at: Mapped[datetime | None]
+
+
+class User(Base):
+    """Someone who can log in to the API: an admin (crawls, dead letters) or a viewer."""
+
+    __tablename__ = "users"
+    __table_args__ = (CheckConstraint(one_of("role", ROLES), name="role"),)
+
+    id: Mapped[int] = bigint_id()
+    username: Mapped[str] = mapped_column(Text, unique=True)
+    password_hash: Mapped[str] = mapped_column(Text)  # Argon2id, never the password
+    role: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = created_now()
+
+
+class RefreshToken(Base):
+    """A long-lived login, stored only as a hash; rotated on each use, revocable."""
+
+    __tablename__ = "refresh_tokens"
+
+    id: Mapped[int] = bigint_id()
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(Text, unique=True)
+    created_at: Mapped[datetime] = created_now()
+    expires_at: Mapped[datetime]
+    revoked_at: Mapped[datetime | None]
+    # The token this one was swapped for: a revoked token used again means it was stolen.
+    replaced_by_id: Mapped[int | None] = mapped_column(ForeignKey("refresh_tokens.id"))
