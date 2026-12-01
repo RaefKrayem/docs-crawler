@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from redis import Redis
 
 from docs_crawler.api.health_probe import LiveProbe
-from docs_crawler.api.routes import auth, health
+from docs_crawler.api.routes import auth, crawls, documents, health, search
 from docs_crawler.api.settings import ApiSettings, get_api_settings
 from docs_crawler.config import get_settings
 from docs_crawler.db.session import create_db_engine, create_session_factory
@@ -22,6 +22,9 @@ API_PREFIX = "/api"
 TAGS = [
     {"name": "health", "description": "Is the crawler able to work? No login needed."},
     {"name": "auth", "description": "Log in and out. Sessions live in HttpOnly cookies."},
+    {"name": "search", "description": "Full-text search with highlighted snippets."},
+    {"name": "documents", "description": "Cleaned pages, their versions and raw HTML."},
+    {"name": "crawls", "description": "Crawls and their progress."},
 ]
 
 
@@ -60,4 +63,6 @@ def create_app(api_settings: ApiSettings | None = None) -> FastAPI:
     app.state.api_settings = api_settings or get_api_settings()
     app.include_router(health.router, prefix=API_PREFIX)
     app.include_router(auth.router, prefix=API_PREFIX)
+    for router in (search.router, documents.router, crawls.router):
+        app.include_router(router, prefix=API_PREFIX)
     return app
