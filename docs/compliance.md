@@ -29,8 +29,8 @@ How the crawler stays polite and within each site's rules. All facts were checke
 
 | | MDN (Site A) | Python docs (Site C) | DevDocs (Site B) |
 |---|---|---|---|
-| **What is crawled** | `/en-US/docs/Web/JavaScript/`, `/Web/HTML/`, `/Web/HTTP/`, from their `Reference` pages; at most 300 pages | `https://docs.python.org/3/` (the current version, 3.15.2), following each page's "Next" link; at most 800 pages | The Python and JavaScript docs; at most 250 pages |
-| **How** | HTTP | HTTP | One shared headless browser (the site needs JavaScript) |
+| **What is crawled** | `/en-US/docs/Web/JavaScript/`, `/Web/HTML/`, `/Web/HTTP/`, from their `Reference` pages; at most 300 pages | `https://docs.python.org/3/` (the current version, 3.15.2), following each page's "Next" link; at most 800 pages | `https://devdocs.io/python~3.15/` and `/javascript/`; at most 250 pages |
+| **How** | HTTP | HTTP | One shared headless browser (the site needs JavaScript); its "Page not found" view counts as a 404 |
 | **robots.txt** ([MDN](https://developer.mozilla.org/robots.txt), [Python](https://docs.python.org/robots.txt), [DevDocs](https://devdocs.io/robots.txt)) | Disallows `/api/`, `/*/files/`, `/media`; no Crawl-delay | Disallows `/dev`, `/release`, `/2/` and old `/3.x/` versions; `/3/` is allowed; no Crawl-delay | Disallows only `/settings`; no Crawl-delay |
 | **Rate** | 1 request/s | 1 request/s | 1 page every 3 s; images, fonts, media and stylesheets are not loaded |
 | **Licence of the content** | CC-BY-SA v2.5 or later; code samples since 2010 CC0 ([MDN licence page](https://developer.mozilla.org/en-US/docs/MDN/Writing_guidelines/Attrib_copyright_license)) | PSF License Version 2; code examples also Zero-Clause BSD ([History and License](https://docs.python.org/3/license.html)) | App: Mozilla Public License 2.0, and documents made with it should be attributed to DevDocs ([COPYRIGHT](https://github.com/freeCodeCamp/devdocs/blob/main/COPYRIGHT)); each documentation set keeps its own licence |
