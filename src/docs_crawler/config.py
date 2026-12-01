@@ -15,6 +15,7 @@ DATABASE_URL_PREFIX = "postgresql+psycopg://"
 REDIS_URL_PREFIXES = ("redis://", "rediss://")
 BROKER_URL_PREFIXES = ("amqp://", "amqps://")  # RabbitMQ
 HTTP_URL_PREFIXES = ("http://", "https://")
+BROWSER_URL_PREFIXES = ("ws://", "wss://")  # Playwright's run-server
 # Sites must be able to reach whoever runs the crawler (R13): an e-mail or a web page.
 CONTACT_MARKERS = ("mailto:", "http://", "https://")
 
@@ -44,6 +45,9 @@ class Settings(BaseSettings):
     testsite_requests_per_second: float = Field(default=20.0, gt=0)
     # Tries per URL before it becomes a dead letter (429, 5xx, timeouts, refused).
     crawler_max_attempts: int = Field(default=4, ge=1)
+    # The shared browser for sites that need JavaScript (DevDocs). Without it, those
+    # sites cannot be crawled; every other site works.
+    browser_url: str | None = None
 
     @field_validator("database_url")
     @classmethod
@@ -59,6 +63,11 @@ class Settings(BaseSettings):
     @classmethod
     def _is_amqp_url(cls, value: str) -> str:
         return _require_prefix(value, BROKER_URL_PREFIXES)
+
+    @field_validator("browser_url")
+    @classmethod
+    def _is_websocket_url(cls, value: str | None) -> str | None:
+        return None if value is None else _require_prefix(value, BROWSER_URL_PREFIXES)
 
     @field_validator("crawler_user_agent")
     @classmethod
