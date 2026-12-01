@@ -80,16 +80,26 @@ API_SETTINGS = ApiSettings(
 )
 
 
-@pytest.fixture
-def viewer(session: Session, redis_client: Redis) -> Iterator[TestClient]:
-    """The API on the test's rolled-back session, logged in as a viewer."""
+def api_client(session: Session, redis_client: Redis, username: str, password: str) -> TestClient:
+    """The API on the test's rolled-back session, logged in as `username`."""
     app = create_app(API_SETTINGS)
     app.dependency_overrides[get_session] = lambda: session
     app.dependency_overrides[get_redis] = lambda: redis_client
     seed_users(session, API_SETTINGS)
     session.flush()
     client = TestClient(app)
-    login = {"username": API_SETTINGS.viewer_username, "password": "viewer-password-1"}
+    login = {"username": username, "password": password}
     assert client.post("/api/auth/login", json=login).status_code == 200
-    yield client
+    return client
+
+
+@pytest.fixture
+def viewer(session: Session, redis_client: Redis) -> Iterator[TestClient]:
+    yield api_client(session, redis_client, API_SETTINGS.viewer_username, "viewer-password-1")
     redis_client.delete(f"ratelimit:login:{API_SETTINGS.viewer_username}")
+
+
+@pytest.fixture
+def admin(session: Session, redis_client: Redis) -> Iterator[TestClient]:
+    yield api_client(session, redis_client, API_SETTINGS.admin_username, "admin-password-1")
+    redis_client.delete(f"ratelimit:login:{API_SETTINGS.admin_username}")

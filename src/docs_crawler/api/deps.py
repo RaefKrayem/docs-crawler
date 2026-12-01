@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from docs_crawler.api.health_probe import HealthProbe
 from docs_crawler.api.security import TokenError, read_access_token
 from docs_crawler.api.settings import ApiSettings
+from docs_crawler.crawler.pipeline import PipelineDeps
 from docs_crawler.db.models import Role, User
 
 ACCESS_COOKIE = "access_token"
@@ -40,9 +41,16 @@ def get_health_probe(request: Request) -> HealthProbe:
     return probe
 
 
+def get_pipeline_deps(request: Request) -> PipelineDeps:
+    """The crawler's own connections, to start crawls and send dead letters back."""
+    deps: PipelineDeps = request.app.state.pipeline_deps
+    return deps
+
+
 SettingsDep = Annotated[ApiSettings, Depends(get_api_settings)]
 SessionDep = Annotated[Session, Depends(get_session)]
 RedisDep = Annotated[Redis, Depends(get_redis)]
+PipelineDep = Annotated[PipelineDeps, Depends(get_pipeline_deps)]
 
 
 def current_user(request: Request, session: SessionDep, settings: SettingsDep) -> User:

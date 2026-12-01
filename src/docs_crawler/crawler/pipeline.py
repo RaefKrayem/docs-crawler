@@ -105,6 +105,14 @@ class DeadLetterRetryError(ValueError):
     """A dead letter cannot be sent back: it does not exist, or it was already sent."""
 
 
+class DeadLetterNotFoundError(DeadLetterRetryError):
+    """There is no dead letter with that id."""
+
+
+class DeadLetterAlreadyRetriedError(DeadLetterRetryError):
+    """The dead letter was sent back and its job has not ended yet."""
+
+
 @dataclass(frozen=True)
 class CrawlJob:
     """One queued URL. Every field is JSON-safe, because it travels through the queue."""
@@ -223,9 +231,9 @@ def retry_dead_letter(deps: PipelineDeps, dead_letter_id: int) -> CrawlJob:
     with deps.session_factory.begin() as session:
         letter = get_dead_letter_for_update(session, dead_letter_id)
         if letter is None:
-            raise DeadLetterRetryError(f"there is no dead letter {dead_letter_id}")
+            raise DeadLetterNotFoundError(f"there is no dead letter {dead_letter_id}")
         if letter.retried_at is not None:
-            raise DeadLetterRetryError(
+            raise DeadLetterAlreadyRetriedError(
                 f"dead letter {dead_letter_id} was already sent back at {letter.retried_at}"
             )
         try:
