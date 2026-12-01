@@ -1,0 +1,3 @@
+# The image installs its own packages from package-lock.json and builds dist/ itself.
+node_modules
+dist
