@@ -34,7 +34,7 @@ test site, and the crawl workers. Every setting comes from a `.env` file that gi
    docker compose ps -a
    ```
 
-   `postgres`, `redis`, `rabbitmq` and `testsite` show `healthy`, `worker` shows `Up`, and
+   `postgres`, `redis`, `rabbitmq`, `testsite`, `api` and `ui` show `healthy`, `worker` shows `Up`, and
    `migrate` shows `Exited (0)`: it brought the database schema up to date and stopped.
 
 | Service  | Address                                   | Login                                  |
@@ -44,6 +44,7 @@ test site, and the crawl workers. Every setting comes from a `.env` file that gi
 | RabbitMQ | `127.0.0.1:${RABBITMQ_PORT}`, web UI on `127.0.0.1:${RABBITMQ_UI_PORT}` | `RABBITMQ_USER` / `RABBITMQ_PASSWORD` |
 | Test site | `http://127.0.0.1:${TESTSITE_PORT}/docs/1` | none                                  |
 | API      | `http://127.0.0.1:${API_PORT}/api/docs` (Swagger) | `ADMIN_*` or `VIEWER_*` (see "The API") |
+| **Web UI** | **`http://127.0.0.1:${UI_PORT}`** (8081) | `ADMIN_*` or `VIEWER_*` (see "The web UI") |
 
 The ports are published on IPv4 only. Use `127.0.0.1` rather than `localhost`: on Windows,
 `localhost` tries IPv6 first and each connection stalls until it times out.
@@ -346,11 +347,41 @@ To make it again from your own crawls (run on your PC, with the services up):
 uv run python -m docs_crawler.export_sample --per-site 120 --out export
 ```
 
-## The web UI (development)
+## The web UI
 
-The UI is a React + TypeScript app in `ui/` (Vite builds it). In development its own server
-runs on `http://127.0.0.1:5173` and passes `/api` on to the API at `127.0.0.1:8000`, so start
-the stack first (`docker compose up -d`). It needs Node 24:
+Open `http://127.0.0.1:8081` (`UI_PORT`) and log in with `ADMIN_USERNAME` / `ADMIN_PASSWORD`
+or `VIEWER_USERNAME` / `VIEWER_PASSWORD` from `.env`.
+
+**The dashboard**, for both roles, asks the API again every 2 seconds:
+
+- **Health:** the database, Redis and RabbitMQ (up or down), jobs waiting in the queue, and
+  the workers that answer. Scale the workers and the number follows within seconds.
+- **Crawls:** the last 20, with their status and progress (pages done out of pages queued so
+  far, failures in red). Click one for its results: documents stored, rejections and their
+  reasons, dead letters.
+
+**Admins also get:**
+
+- **Start a crawl:** site, full or incremental, and an optional page cap. The API's own message
+  is shown when it refuses (a cap above the site's, a seed blocked by robots.txt, DevDocs
+  without the browser).
+- **Dead letters:** URLs that kept failing, with the last error and the attempts, and a
+  **Retry** button that sends one back to the workers.
+
+A viewer does not see these. Hiding them is only a convenience: the API itself answers 403 to
+a viewer.
+
+**How it is served:** the `ui` container is nginx with the built app (`ui/Dockerfile`). It
+passes `/api` on to the `api` service unchanged (`ui/nginx.conf`), so the app and the API
+share one origin and the browser sends the session cookies with every call. nginx also sends
+`Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`,
+`X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`.
+
+### Working on the UI
+
+Vite's dev server reloads the page on every change. It runs on `http://127.0.0.1:5173` and
+passes `/api` on to the API at `127.0.0.1:8000`, so start the stack first
+(`docker compose up -d`). It needs Node 24:
 
 ```
 cd ui
@@ -358,10 +389,8 @@ npm ci
 npm run dev
 ```
 
-Log in with `ADMIN_USERNAME` / `ADMIN_PASSWORD` or `VIEWER_USERNAME` / `VIEWER_PASSWORD` from
-`.env`. The session lives in HttpOnly cookies the browser sends by itself; when the 15-minute
-access cookie expires, the app swaps the refresh cookie for a new pair and repeats the call,
-once.
+The session lives in HttpOnly cookies the browser sends by itself; when the 15-minute access
+cookie expires, the app swaps the refresh cookie for a new pair and repeats the call, once.
 
 ## Run checks locally
 

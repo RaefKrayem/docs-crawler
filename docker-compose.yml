@@ -135,6 +135,22 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # The web UI: nginx serves the built React app and passes /api to the api service.
+  ui:
+    build: ./ui
+    image: docs-crawler-ui
+    ports:
+      - "127.0.0.1:${UI_PORT:-8081}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
   # One headless browser for the whole crawler, used only for sites that need JavaScript
   # (DevDocs). Workers connect to it over the network. Built from Dockerfile.browser, whose
   # Playwright version must be the same as the playwright package in uv.lock.
