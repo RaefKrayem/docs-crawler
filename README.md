@@ -42,6 +42,7 @@ test site, and the crawl workers. Every setting comes from a `.env` file that gi
 | Redis    | `127.0.0.1:${REDIS_PORT}`                 | `REDIS_PASSWORD`                       |
 | RabbitMQ | `127.0.0.1:${RABBITMQ_PORT}`, web UI on `127.0.0.1:${RABBITMQ_UI_PORT}` | `RABBITMQ_USER` / `RABBITMQ_PASSWORD` |
 | Test site | `http://127.0.0.1:${TESTSITE_PORT}/docs/1` | none                                  |
+| API      | `http://127.0.0.1:${API_PORT}/api/docs` (Swagger) | `ADMIN_*` or `VIEWER_*` (see "The API") |
 
 The ports are published on IPv4 only. Use `127.0.0.1` rather than `localhost`: on Windows,
 `localhost` tries IPv6 first and each connection stalls until it times out.
@@ -68,6 +69,34 @@ Watch it work:
   `crawl=7 url=http://testsite:8000/docs/12 status=200 result=saved links=3 queued=2 remaining=41`
 - the RabbitMQ web UI, queue `celery`: jobs waiting and in progress
 - the `crawls` table: `status` becomes `finished`, with the queued, fetched and failed counts
+
+## The API
+
+The `api` service serves everything under `/api`; its interactive docs (Swagger) are at
+`http://127.0.0.1:8000/api/docs`. Every route needs a login except `GET /api/health`,
+which reports whether the database, Redis and RabbitMQ are up, how many jobs wait in the
+queue, and how many workers answer (503 when a service is down).
+
+**Users.** Two users come from `.env`: `ADMIN_USERNAME` / `ADMIN_PASSWORD` (an admin
+starts crawls and retries dead letters) and `VIEWER_USERNAME` / `VIEWER_PASSWORD` (a
+viewer only reads). They are written to the database, with Argon2id password hashes,
+each time the API starts, so changing a password in `.env` and restarting the API is
+enough. `JWT_SECRET` (at least 32 random characters) signs the login tokens.
+
+**Logging in.** `POST /api/auth/login` sets two cookies that page scripts cannot read
+(HttpOnly, SameSite=Strict): a 15-minute access token and a 7-day refresh token.
+`POST /api/auth/refresh` swaps the refresh token for a new pair (a refresh token used
+twice ends all of that user's sessions), and `POST /api/auth/logout` ends the session.
+Not logged in gives 401, the wrong role 403, and more than 5 login attempts a minute
+429. Set `COOKIE_SECURE=true` when the API is served over HTTPS.
+
+With `curl` (the cookie jar keeps the session):
+
+```
+curl -c cookies.txt -H "Content-Type: application/json"      -d '{"username": "viewer", "password": "<VIEWER_PASSWORD from .env>"}'      http://127.0.0.1:8000/api/auth/login
+curl -b cookies.txt http://127.0.0.1:8000/api/auth/me
+curl http://127.0.0.1:8000/api/health
+```
 
 ## The real sites
 
