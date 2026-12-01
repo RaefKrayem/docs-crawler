@@ -41,6 +41,8 @@ class FetchResult:
     etag: str | None
     last_modified: str | None
     retry_after: str | None  # raw header; `retry.parse_retry_after` reads it
+    # When the request was sent: requests taken from the rate limit 1 s apart are stored
+    # 1 s apart, however long each answer took to arrive.
     fetched_at: datetime
 
 
@@ -64,6 +66,7 @@ def fetch(client: httpx2.Client, url: str, headers: Mapping[str, str] | None = N
     Raises TimeoutError or ConnectionError for temporary network problems, and
     PageTooLargeError for an HTML body over MAX_BODY_BYTES.
     """
+    sent_at = datetime.now(UTC)
     try:
         with client.stream("GET", url, headers=headers) as response:
             html = _read_html(response) if _is_html_success(response) else None
@@ -79,7 +82,7 @@ def fetch(client: httpx2.Client, url: str, headers: Mapping[str, str] | None = N
         etag=response.headers.get("ETag"),
         last_modified=response.headers.get("Last-Modified"),
         retry_after=response.headers.get("Retry-After"),
-        fetched_at=datetime.now(UTC),
+        fetched_at=sent_at,
     )
 
 
