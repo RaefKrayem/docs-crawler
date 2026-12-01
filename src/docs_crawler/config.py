@@ -94,11 +94,16 @@ def get_settings() -> Settings:
     try:
         return Settings()
     except ValidationError as error:
-        problems = "; ".join(
-            f"{'.'.join(str(part) for part in issue['loc']).upper()}: {issue['msg']}"
-            for issue in error.errors()
-        )
-        raise SettingsError(
-            f"Invalid settings ({problems}). Set them in the environment or in .env "
-            "(copy .env.example to start)."
-        ) from error
+        raise settings_error(error) from error
+
+
+def settings_error(error: ValidationError) -> SettingsError:
+    """A SettingsError naming each invalid variable, from a settings class's errors."""
+    problems = "; ".join(
+        f"{'.'.join(str(part) for part in issue['loc']).upper()}: {issue['msg']}"
+        for issue in error.errors()
+    )
+    return SettingsError(
+        f"Invalid settings ({problems}). Set them in the environment or in .env "
+        "(copy .env.example to start)."
+    )

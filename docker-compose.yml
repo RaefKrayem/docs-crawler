@@ -103,6 +103,38 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # The HTTP API (Swagger at http://127.0.0.1:${API_PORT}/api/docs). Logins and the
+  # signing secret come from .env; the users are written to the database at startup.
+  api:
+    <<: *app
+    command: ["uvicorn", "docs_crawler.api.app:create_app", "--factory",
+              "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *app-environment
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:?set ADMIN_USERNAME in .env}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}
+      VIEWER_USERNAME: ${VIEWER_USERNAME:?set VIEWER_USERNAME in .env}
+      VIEWER_PASSWORD: ${VIEWER_PASSWORD:?set VIEWER_PASSWORD in .env}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:  # is the API itself answering (GET /api/health reports the services)
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/openapi.json')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
   # One headless browser for the whole crawler, used only for sites that need JavaScript
   # (DevDocs). Workers connect to it over the network. Built from Dockerfile.browser, whose
   # Playwright version must be the same as the playwright package in uv.lock.
