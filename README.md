@@ -9,6 +9,7 @@ Distributed, fault-tolerant documentation crawler (ForwardMena Phase 1).
 - Git
 - uv
 - Docker Desktop
+- Node 24 (only to work on the UI outside Docker)
 
 ## Run locally
 
@@ -345,6 +346,23 @@ To make it again from your own crawls (run on your PC, with the services up):
 uv run python -m docs_crawler.export_sample --per-site 120 --out export
 ```
 
+## The web UI (development)
+
+The UI is a React + TypeScript app in `ui/` (Vite builds it). In development its own server
+runs on `http://127.0.0.1:5173` and passes `/api` on to the API at `127.0.0.1:8000`, so start
+the stack first (`docker compose up -d`). It needs Node 24:
+
+```
+cd ui
+npm ci
+npm run dev
+```
+
+Log in with `ADMIN_USERNAME` / `ADMIN_PASSWORD` or `VIEWER_USERNAME` / `VIEWER_PASSWORD` from
+`.env`. The session lives in HttpOnly cookies the browser sends by itself; when the 15-minute
+access cookie expires, the app swaps the refresh cookie for a new pair and repeats the call,
+once.
+
 ## Run checks locally
 
 ```
@@ -361,4 +379,14 @@ uv run pytest
 ```
 uv run alembic upgrade head
 uv run pytest -m integration
+```
+
+The UI's checks, the same ones CI runs:
+
+```
+cd ui
+npm ci
+npm run lint
+npm run typecheck
+npm run build
 ```
