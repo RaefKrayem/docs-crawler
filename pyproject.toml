@@ -14,6 +14,7 @@ dependencies = [
     "fastapi>=0.163.0",
     "httpx2>=2.16.0",
     "lxml>=6.1.3",
+    "playwright==1.65.1",
     "protego>=0.7.0",
     "psycopg[binary]>=3.3.9",
     "pydantic>=2.14.4",
@@ -57,5 +58,8 @@ plugins = ["pydantic.mypy"]
 testpaths = ["tests"]
 # Integration tests need the Postgres from docker compose, so plain `pytest` skips them;
 # run them with `pytest -m integration` (a later -m on the command line wins).
-addopts = "-ra -m 'not integration'"
-markers = ["integration: needs a migrated Postgres at DATABASE_URL"]
+addopts = "-ra -m 'not integration and not browser'"
+markers = [
+    "integration: needs a migrated Postgres at DATABASE_URL",
+    "browser: needs the browser service at BROWSER_URL and the testsite in Docker",
+]

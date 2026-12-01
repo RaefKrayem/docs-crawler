@@ -20,7 +20,7 @@ VALID = {
 def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
     """Run each test in an empty folder with no settings, so the real .env is never read."""
     monkeypatch.chdir(tmp_path)
-    for name in [*VALID, "TESTSITE_REQUESTS_PER_SECOND", "CRAWLER_MAX_ATTEMPTS"]:
+    for name in [*VALID, "TESTSITE_REQUESTS_PER_SECOND", "CRAWLER_MAX_ATTEMPTS", "BROWSER_URL"]:
         monkeypatch.delenv(name, raising=False)
     get_settings.cache_clear()
     yield
@@ -144,4 +144,18 @@ def test_max_attempts_defaults_to_four_and_must_be_positive(
     get_settings.cache_clear()
     monkeypatch.setenv("CRAWLER_MAX_ATTEMPTS", "0")
     with pytest.raises(SettingsError, match="CRAWLER_MAX_ATTEMPTS"):
+        get_settings()
+
+
+@pytest.mark.usefixtures("valid_env")
+def test_the_browser_is_optional_and_must_be_a_websocket_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert get_settings().browser_url is None
+    get_settings.cache_clear()
+    monkeypatch.setenv("BROWSER_URL", "ws://browser:3000/")
+    assert get_settings().browser_url == "ws://browser:3000/"
+    get_settings.cache_clear()
+    monkeypatch.setenv("BROWSER_URL", "http://browser:3000/")
+    with pytest.raises(SettingsError, match="BROWSER_URL"):
         get_settings()

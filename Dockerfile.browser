@@ -1,0 +1,25 @@
+# The shared headless browser: Playwright's run-server with Chromium, for the sites that
+# need JavaScript (DevDocs). Built here rather than pulled, from the same Python base as the
+# app (Debian 12, which Playwright supports). The playwright version must be the one in
+# uv.lock: the client in the workers and this server only work together at one version.
+FROM python:3.13.13-slim-bookworm
+
+# Installed where every user can read it, not in root's home.
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+# Playwright's bundled Node.js needs libatomic before it can install anything; then it
+# installs Chromium and the system libraries Chromium needs.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && pip install playwright==1.65.1 \
+    && playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/*
+
+# Chromium refuses its sandbox as root; a plain user keeps it on.
+RUN useradd --system --create-home --uid 10002 browser
+USER browser
+
+EXPOSE 3000
+CMD ["playwright", "run-server", "--port", "3000", "--host", "0.0.0.0"]

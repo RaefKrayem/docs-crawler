@@ -15,7 +15,7 @@ from dataclasses import replace
 from typing import get_args
 
 from docs_crawler.config import get_settings
-from docs_crawler.crawler.pipeline import SeedBlockedError, start_crawl
+from docs_crawler.crawler.pipeline import BrowserNotConfiguredError, SeedBlockedError, start_crawl
 from docs_crawler.crawler.sites import SiteConfig, in_scope, site_configs
 from docs_crawler.crawler.urls import InvalidURLError, normalize_url
 from docs_crawler.db.models import CrawlMode
@@ -86,7 +86,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     use_broker_from_settings()
     try:
         crawl_id = start_crawl(worker_deps(), config, args.max_pages, args.mode)
-    except SeedBlockedError as error:
+    except (SeedBlockedError, BrowserNotConfiguredError) as error:
         raise SystemExit(f"Cannot start: {error}") from error
     print(f"Started {args.mode} crawl {crawl_id} of {args.site} (up to {args.max_pages} pages).")
 

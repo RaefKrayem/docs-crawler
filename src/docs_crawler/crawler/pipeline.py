@@ -26,6 +26,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Protocol
 from urllib.parse import urlsplit
 
 import httpx2
@@ -90,6 +91,16 @@ class SeedBlockedError(ValueError):
     """robots.txt does not allow a crawl's seed; the crawl is not started."""
 
 
+class BrowserNotConfiguredError(ValueError):
+    """A site needs the browser, and BROWSER_URL is not set."""
+
+
+class Renderer(Protocol):
+    """Loads a page in a browser (see browser_fetch.BrowserFetcher); tests pass a fake."""
+
+    def fetch(self, url: str, wait_for: str, not_found: str | None = None) -> FetchResult: ...
+
+
 class DeadLetterRetryError(ValueError):
     """A dead letter cannot be sent back: it does not exist, or it was already sent."""
 
@@ -135,6 +146,7 @@ class PipelineDeps:
     limiter: RateLimiter
     user_agent: str  # the name robots.txt rules are matched against
     retry: RetryPolicy = field(default_factory=RetryPolicy)
+    browser: Renderer | None = None  # for render="browser" sites only
 
 
 # Checks a job read back from JSON (a dead letter's payload) before it is sent again.
@@ -176,6 +188,8 @@ def start_crawl(
     staying "running" forever, and the error is raised. Raises SeedBlockedError, before
     anything is created, if robots.txt does not allow a seed.
     """
+    if config.render == "browser" and deps.browser is None:
+        raise BrowserNotConfiguredError(f"{config.site} needs the browser: set BROWSER_URL")
     blocked = [seed for seed in config.seeds if not _robots_allow(seed, config, deps)]
     if blocked:
         raise SeedBlockedError(f"robots.txt does not allow the seed {', '.join(blocked)}")
@@ -234,7 +248,7 @@ def crawl_page(job: CrawlJob, deps: PipelineDeps) -> PageResult:
         # The first run may have died between marking the URL done and finishing the
         # crawl, so this copy still finishes it if nothing is left.
         remaining = _report_progress(job, deps, deps.frontier.counts(job.crawl_id).remaining)
-        return _log(job, PageResult(Outcome.DUPLICATE, remaining=remaining))
+        return _log(job, deps, PageResult(Outcome.DUPLICATE, remaining=remaining))
 
     with deps.session_factory.begin() as session:
         page_id = upsert_page(session, site=job.site, url=job.url)
@@ -254,12 +268,12 @@ def crawl_page(job: CrawlJob, deps: PipelineDeps) -> PageResult:
     wait = _take_token(job, deps)
     if wait > 0:
         deps.send(job, wait)
-        return _log(job, PageResult(Outcome.RATE_LIMITED))
+        return _log(job, deps, PageResult(Outcome.RATE_LIMITED))
 
     # Only ask "changed since?" about a page we have a version of to compare with.
     headers = conditional_headers(*validators) if job.mode == "incremental" and latest else None
     try:
-        answer = fetch(deps.client, job.url, headers)
+        answer = _fetch_page(job, deps, headers)
     except FETCH_ERRORS as error:
         reason = f"{type(error).__name__}: {error}"
         if retry.classify(None, error) is retry.Outcome.RETRY:
@@ -284,6 +298,20 @@ def crawl_page(job: CrawlJob, deps: PipelineDeps) -> PageResult:
     if not first:  # another copy of this job saved its answer while we were fetching
         return _finish(job, deps, Outcome.RERUN, answer.status, links, rerun=True)
     return _finish(job, deps, outcome, answer.status, links, rerun=False)
+
+
+def _fetch_page(job: CrawlJob, deps: PipelineDeps, headers: dict[str, str] | None) -> FetchResult:
+    """Download the page, or render it in the shared browser if its site needs that.
+
+    A rendered page is never a conditional request: the browser loads the whole app, and
+    changes are found by the content hash instead.
+    """
+    config = deps.configs[job.site]
+    if config.render == "http":
+        return fetch(deps.client, job.url, headers)
+    if deps.browser is None or config.wait_for is None:
+        raise BrowserNotConfiguredError(f"{job.site} needs the browser: set BROWSER_URL")
+    return deps.browser.fetch(job.url, config.wait_for, config.not_found)
 
 
 def _save_content(
@@ -377,7 +405,19 @@ def _retry_later(
         policy.max_attempts,
         delay,
     )
-    return _log(job, PageResult(Outcome.RETRY))
+    return _log(job, deps, PageResult(Outcome.RETRY))
+
+
+def give_up(job: CrawlJob, deps: PipelineDeps, error: Exception) -> PageResult:
+    """Dead-letter a job that failed in a way the pipeline does not handle (a bug).
+
+    Without this the queue would drop the job and its crawl would wait for it forever.
+    As a dead letter, the URL is finished, counted as failed, and can be retried by an
+    admin once the cause is fixed.
+    """
+    return _dead_letter(
+        job, deps, f"unexpected {type(error).__name__}: {error}", attempts=job.attempt + 1
+    )
 
 
 def _dead_letter(job: CrawlJob, deps: PipelineDeps, reason: str, *, attempts: int) -> PageResult:
@@ -432,7 +472,7 @@ def _finish(
     """Steps 4 and 5: queue new links, mark this URL done, finish the crawl if it was last."""
     queued = _queue_children(job, deps, links, rerun=rerun)
     remaining = _report_progress(job, deps, deps.frontier.mark_done(job.crawl_id, job.url))
-    return _log(job, PageResult(outcome, status, len(links), queued, remaining))
+    return _log(job, deps, PageResult(outcome, status, len(links), queued, remaining))
 
 
 def _report_progress(job: CrawlJob, deps: PipelineDeps, remaining: int) -> int:
@@ -512,11 +552,12 @@ def _take_token(job: CrawlJob, deps: PipelineDeps) -> float:
     return 0.0
 
 
-def _log(job: CrawlJob, result: PageResult) -> PageResult:
+def _log(job: CrawlJob, deps: PipelineDeps, result: PageResult) -> PageResult:
     logger.info(
-        "crawl=%s url=%s status=%s result=%s links=%s queued=%s remaining=%s",
+        "crawl=%s url=%s render=%s status=%s result=%s links=%s queued=%s remaining=%s",
         job.crawl_id,
         job.url,
+        deps.configs[job.site].render,
         result.status,
         result.outcome,
         result.links,

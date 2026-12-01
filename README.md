@@ -77,7 +77,7 @@ Three documentation sites, one theme (programming documentation):
 |---|---|---|---|---|
 | `mdn` (static) | MDN's JavaScript, HTML and HTTP reference sections | HTTP | up to 300 | 5 minutes |
 | `python_docs` (paginated) | `docs.python.org/3/`, following each page's "Next" link | HTTP | up to 800 (about 570) | 10 minutes |
-| `devdocs` (JavaScript) | the Python and JavaScript docs | a shared headless browser | up to 250 | coming next |
+| `devdocs` (JavaScript) | the Python 3.15 and JavaScript docs | the shared headless browser | up to 250 | 13 minutes (1 page every 3 s) |
 
 Every real site gets at most one request per second, all workers together, and obeys its
 robots.txt. Put your real contact address in `CRAWLER_USER_AGENT` in `.env` first: sites
@@ -98,6 +98,28 @@ busiest second and the smallest gap between requests, and why documents were rej
 
 ```
 docker compose exec worker python -m docs_crawler.check_crawl 12 13
+```
+
+## The shared browser (DevDocs only)
+
+DevDocs only works with JavaScript: its raw HTML says "DevDocs requires JavaScript to
+run". So that one site is loaded in a real browser, while every other site is plain HTTP.
+The `browser` service runs one headless Chromium (Playwright's `run-server`) for the
+whole crawler, built from `Dockerfile.browser`; each worker connects to it, keeps one
+browser context, and never loads images, fonts, media or stylesheets. A browser in every
+worker would cost far more memory, and every site but one does not need it.
+
+- A page counts as rendered when `div._page h1` appears; DevDocs' own "Page not found"
+  view counts as a 404, because the app answers 200 for any address.
+- A page that does not render in time is retried like any other timeout.
+- The Playwright version is pinned to the same value in `uv.lock` (the workers' client)
+  and in `Dockerfile.browser` (the server): they only work together at one version.
+
+The browser tests load test site pages through the real `browser` service (with
+`docker compose up -d` running); they are not part of `uv run pytest` or CI:
+
+```
+uv run pytest -m browser
 ```
 
 ## Scale the workers

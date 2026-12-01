@@ -16,9 +16,10 @@ from redis import Redis
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from docs_crawler.crawler.fetch import make_client
+from docs_crawler.crawler.fetch import FetchResult, fetch, make_client
 from docs_crawler.crawler.frontier import Frontier
 from docs_crawler.crawler.pipeline import (
+    BrowserNotConfiguredError,
     CrawlJob,
     DeadLetterRetryError,
     Outcome,
@@ -711,3 +712,55 @@ def test_a_crash_in_an_incremental_crawl_still_follows_the_stored_links(
 
     assert crawler.outcomes[Outcome.RERUN] == 1  # the stored version's links, not the 304's
     assert_finished(crawler, crawl_id, queued=ALL_PAGES, fetched=ALL_PAGES, failed=0)
+
+
+# --- the shared browser, only for sites that need it ---
+
+
+class FakeBrowser:
+    """Stands in for the browser container: "renders" pages with a plain HTTP client."""
+
+    def __init__(self, client: httpx2.Client) -> None:
+        self.client = client
+        self.rendered: list[tuple[str, str]] = []
+
+    def fetch(self, url: str, wait_for: str, not_found: str | None = None) -> FetchResult:
+        self.rendered.append((url, wait_for))
+        return fetch(self.client, url)
+
+
+def as_browser_site(crawler: Crawler) -> None:
+    config = replace(crawler.deps.configs["testsite"], render="browser", wait_for="main h1")
+    crawler.deps = replace(crawler.deps, configs={"testsite": config})
+
+
+def test_a_browser_site_is_always_rendered_in_the_browser(
+    crawler: Crawler, testsite: TestClient
+) -> None:
+    browser = FakeBrowser(testsite)
+    as_browser_site(crawler)
+    crawler.deps = replace(crawler.deps, browser=browser)
+
+    crawl_id = crawler.start(max_pages=10)
+    crawler.run()
+
+    assert len(browser.rendered) == 10
+    assert {wait_for for _, wait_for in browser.rendered} == {"main h1"}
+    assert_finished(crawler, crawl_id, queued=10, fetched=10, failed=0)
+
+
+def test_an_http_site_never_uses_the_browser(crawler: Crawler, testsite: TestClient) -> None:
+    browser = FakeBrowser(testsite)
+    crawler.deps = replace(crawler.deps, browser=browser)
+
+    crawler.start(max_pages=10)
+    crawler.run()
+
+    assert browser.rendered == []
+
+
+def test_a_browser_site_cannot_start_without_the_browser(crawler: Crawler) -> None:
+    as_browser_site(crawler)
+    with pytest.raises(BrowserNotConfiguredError, match="BROWSER_URL"):
+        crawler.start()
+    assert crawler.jobs() == []

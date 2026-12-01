@@ -19,6 +19,7 @@ x-app: &app
     TESTSITE_URL: http://testsite:8000
     TESTSITE_REQUESTS_PER_SECOND: ${TESTSITE_REQUESTS_PER_SECOND:-20}
     CRAWLER_MAX_ATTEMPTS: ${CRAWLER_MAX_ATTEMPTS:-4}
+    BROWSER_URL: ws://browser:3000/
 
 services:
   postgres:
@@ -97,6 +98,25 @@ services:
       - "127.0.0.1:${TESTSITE_PORT:-8080}:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # One headless browser for the whole crawler, used only for sites that need JavaScript
+  # (DevDocs). Workers connect to it over the network. Built from Dockerfile.browser, whose
+  # Playwright version must be the same as the playwright package in uv.lock.
+  browser:
+    build:
+      context: .
+      dockerfile: Dockerfile.browser
+    image: docs-crawler-browser
+    init: true  # reaps the browser processes the server starts
+    shm_size: 1gb  # Chromium needs more shared memory than Docker's default 64 MB
+    ports:
+      - "127.0.0.1:${BROWSER_PORT:-3000}:3000"  # for the browser tests on your PC
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('127.0.0.1', 3000), 2)"]
       interval: 5s
       timeout: 5s
       retries: 10

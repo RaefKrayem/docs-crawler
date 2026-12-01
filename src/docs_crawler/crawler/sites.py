@@ -6,6 +6,7 @@ workers, and a page cap that keeps a crawl to a sample of the site.
 """
 
 from dataclasses import dataclass
+from typing import Literal
 
 from docs_crawler.crawler.urls import normalize_url
 from docs_crawler.processing.clean import Site
@@ -28,6 +29,19 @@ MDN_MAX_DEPTH = 10  # each section's reference pages are a few links from its in
 PYTHON_DOCS = "https://docs.python.org/3/"
 PYTHON_DOCS_MAX_PAGES = 800
 PYTHON_DOCS_MAX_DEPTH = 1000
+
+# Site B, JavaScript-rendered: DevDocs' copies of the Python and JavaScript docs. Its raw
+# HTML only says "DevDocs requires JavaScript to run", so it goes through the browser,
+# and more slowly: a page is heavier to render than to download.
+DEVDOCS = "https://devdocs.io/"
+DEVDOCS_DOCS = ("python~3.15", "javascript")
+DEVDOCS_MAX_PAGES = 250
+DEVDOCS_MAX_DEPTH = 10
+DEVDOCS_REQUESTS_PER_SECOND = 1 / 3
+DEVDOCS_RENDERED = "div._page h1"  # the article has its title: the page is rendered
+DEVDOCS_NOT_FOUND = "._error"  # "Page not found. It may be missing from the source ..."
+
+Render = Literal["http", "browser"]
 # One request at a time per site: with burst 1, the rate is a hard ceiling at every moment.
 DEFAULT_BURST = 1
 
@@ -49,6 +63,12 @@ class SiteConfig:
     burst: int = DEFAULT_BURST
     # Also follow each page's "next" link: the pagination of a site like the Python docs.
     follow_next: bool = False
+    # "browser" loads pages in the shared browser and waits for `wait_for` (a CSS
+    # selector) to appear; only sites that need JavaScript use it.
+    render: Render = "http"
+    wait_for: str | None = None
+    # A JavaScript site's own "page not found" view (it answers 200 for any address).
+    not_found: str | None = None
 
     def __post_init__(self) -> None:
         if not self.seeds or not self.allowed_prefixes:
@@ -57,6 +77,8 @@ class SiteConfig:
             raise ValueError(f"{self.site}: max_pages must be >= 1 and max_depth >= 0")
         if self.requests_per_second <= 0 or self.burst < 1:
             raise ValueError(f"{self.site}: requests_per_second must be > 0 and burst >= 1")
+        if self.render == "browser" and not self.wait_for:
+            raise ValueError(f"{self.site}: a browser site needs wait_for")
         for prefix in self.allowed_prefixes:
             if prefix != normalize_url(prefix) or not prefix.endswith("/"):
                 raise ValueError(f"{self.site}: prefix {prefix!r} must be canonical, ending in /")
@@ -94,6 +116,17 @@ def site_configs(testsite_url: str, testsite_requests_per_second: float) -> dict
             max_depth=PYTHON_DOCS_MAX_DEPTH,
             requests_per_second=REAL_SITE_REQUESTS_PER_SECOND,
             follow_next=True,
+        ),
+        "devdocs": SiteConfig(
+            site="devdocs",
+            seeds=tuple(f"{DEVDOCS}{doc}/" for doc in DEVDOCS_DOCS),
+            allowed_prefixes=tuple(f"{DEVDOCS}{doc}/" for doc in DEVDOCS_DOCS),
+            max_pages=DEVDOCS_MAX_PAGES,
+            max_depth=DEVDOCS_MAX_DEPTH,
+            requests_per_second=DEVDOCS_REQUESTS_PER_SECOND,
+            render="browser",
+            wait_for=DEVDOCS_RENDERED,
+            not_found=DEVDOCS_NOT_FOUND,
         ),
         "testsite": SiteConfig(
             site="testsite",

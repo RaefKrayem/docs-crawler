@@ -18,6 +18,12 @@ WORKDIR /app
 # crawler cannot change the image. Created early, so code changes do not repeat it.
 RUN useradd --system --no-create-home --uid 10001 app
 
+# The playwright client runs its bundled Node.js driver even with a remote browser, and
+# that Node.js needs libatomic.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
+
 # Dependencies first, in their own layer: it is rebuilt only when uv.lock changes, not on
 # every code change.
 RUN --mount=type=cache,target=/root/.cache/uv \
