@@ -110,6 +110,20 @@ curl http://127.0.0.1:8000/api/health
 | `GET /api/pages/{page_id}/raw` | The page's latest answer: status, time and raw HTML |
 | `GET /api/crawls`, `GET /api/crawls/{id}` | Crawls, newest first; one crawl's counters, documents stored, rejections and dead letters |
 
+**What only an admin can do** (a viewer gets 403):
+
+| Endpoint | What it does |
+|---|---|
+| `POST /api/crawls` | Start a crawl: `{"site": "python_docs", "mode": "full" or "incremental", "max_pages": 100}` (201). 409 if the site cannot be crawled now (a seed blocked by robots.txt, or no browser for DevDocs) |
+| `GET /api/dlq?crawl_id=&retried=` | Dead letters: URLs that kept failing, with the last error and the attempts |
+| `POST /api/dlq/{id}/retry` | Send one back for a fresh set of attempts (202); its crawl runs again until it ends. 409 if it was already sent back and has not ended yet |
+
+```
+curl -c admin.txt -H "Content-Type: application/json"      -d '{"username": "admin", "password": "<ADMIN_PASSWORD from .env>"}'      http://127.0.0.1:8000/api/auth/login
+curl -b admin.txt -H "Content-Type: application/json" -d '{"site": "testsite", "max_pages": 50}'      http://127.0.0.1:8000/api/crawls
+curl -b admin.txt http://127.0.0.1:8000/api/dlq
+```
+
 ## The real sites
 
 Three documentation sites, one theme (programming documentation):
