@@ -1,6 +1,10 @@
+from pathlib import Path
+
 import pytest
 
+from docs_crawler.crawler.robots import RobotsPolicy
 from docs_crawler.crawler.sites import SiteConfig, in_scope, site_configs
+from docs_crawler.processing.clean import Site
 
 TESTSITE = site_configs("http://testsite:8000", 20.0)["testsite"]
 
@@ -100,3 +104,51 @@ def test_a_valid_config_is_accepted() -> None:
 def test_a_broken_config_fails_when_it_is_built(changes: dict[str, object], message: str) -> None:
     with pytest.raises(ValueError, match=message):
         make_config(**changes)
+
+
+# --- the real sites ---
+
+CONFIGS = site_configs("http://testsite:8000", 20.0)
+REAL_SITES: list[Site] = ["mdn", "python_docs"]
+ROBOTS = Path(__file__).parent.parent / "fixtures" / "robots"
+UA = "DocsCrawler/1.0 (+https://github.com/RaefKrayem/docs-crawler; mailto:you@example.com)"
+
+
+def saved_robots(site: str) -> RobotsPolicy:
+    return RobotsPolicy.from_response(200, (ROBOTS / f"{site}.txt").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("site", REAL_SITES)
+def test_every_seed_of_a_real_site_is_allowed_by_its_robots_txt(site: Site) -> None:
+    config = CONFIGS[site]
+    for seed in config.seeds:
+        assert in_scope(seed, 0, config)
+        assert saved_robots(site).allows(seed, UA), seed
+
+
+@pytest.mark.parametrize("site", REAL_SITES)
+def test_real_sites_get_at_most_one_request_per_second(site: Site) -> None:
+    config = CONFIGS[site]
+    assert config.requests_per_second <= 1
+    assert config.burst == 1
+
+
+def test_mdn_covers_three_reference_sections_and_robots_txt_keeps_files_out() -> None:
+    mdn = CONFIGS["mdn"]
+    assert in_scope(
+        "https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/404", 1, mdn
+    )
+    assert not in_scope("https://developer.mozilla.org/en-US/docs/Web/CSS/color", 1, mdn)
+    assert not in_scope("https://developer.mozilla.org/fr/docs/Web/HTML/Reference", 1, mdn)
+    assert not saved_robots("mdn").allows(
+        "https://developer.mozilla.org/en-US/docs/Web/HTML/files/16031/x.png", UA
+    )
+
+
+def test_only_the_python_docs_follow_next_links_and_only_the_current_version() -> None:
+    python = CONFIGS["python_docs"]
+    assert python.follow_next is True
+    assert CONFIGS["mdn"].follow_next is False
+    assert in_scope("https://docs.python.org/3/library/json.html", 500, python)
+    assert not in_scope("https://docs.python.org/3.9/library/json.html", 1, python)
+    assert not saved_robots("python_docs").allows("https://docs.python.org/3.9/", UA)

@@ -1,7 +1,8 @@
 """What each site's crawl covers: where it starts, which URLs belong to it, and its limits.
 
-Only the testsite is configured for now; the real sites are added once robots.txt checks
-and the shared rate limit are in place.
+The real sites were checked on 2026-11-30 (robots.txt, page structure): see
+docs/compliance.md. Every real site gets at most one request per second, shared by all
+workers, and a page cap that keeps a crawl to a sample of the site.
 """
 
 from dataclasses import dataclass
@@ -13,6 +14,20 @@ from docs_crawler.processing.clean import Site
 # only stops runaway chains; the page cap is what bounds a crawl.
 TESTSITE_MAX_PAGES = 1000
 TESTSITE_MAX_DEPTH = 1000
+# Real sites: one request per second at most, all workers together.
+REAL_SITE_REQUESTS_PER_SECOND = 1.0
+
+# Site A, static HTML: three reference sections of MDN.
+MDN_DOCS = "https://developer.mozilla.org/en-US/docs/Web/"
+MDN_SECTIONS = ("JavaScript", "HTML", "HTTP")
+MDN_MAX_PAGES = 300
+MDN_MAX_DEPTH = 10  # each section's reference pages are a few links from its index
+
+# Site C, paginated: the Python docs of the current version. Every page links to the next
+# one ("Next" in the page head), about 560 pages in all, so the chain is deep.
+PYTHON_DOCS = "https://docs.python.org/3/"
+PYTHON_DOCS_MAX_PAGES = 800
+PYTHON_DOCS_MAX_DEPTH = 1000
 # One request at a time per site: with burst 1, the rate is a hard ceiling at every moment.
 DEFAULT_BURST = 1
 
@@ -32,6 +47,8 @@ class SiteConfig:
     # `requests_per_second`, after an initial `burst` of back-to-back requests.
     requests_per_second: float
     burst: int = DEFAULT_BURST
+    # Also follow each page's "next" link: the pagination of a site like the Python docs.
+    follow_next: bool = False
 
     def __post_init__(self) -> None:
         if not self.seeds or not self.allowed_prefixes:
@@ -61,6 +78,23 @@ def site_configs(testsite_url: str, testsite_requests_per_second: float) -> dict
     """
     base = testsite_url.rstrip("/")
     return {
+        "mdn": SiteConfig(
+            site="mdn",
+            seeds=tuple(normalize_url(f"{MDN_DOCS}{name}/Reference") for name in MDN_SECTIONS),
+            allowed_prefixes=tuple(f"{MDN_DOCS}{name}/" for name in MDN_SECTIONS),
+            max_pages=MDN_MAX_PAGES,
+            max_depth=MDN_MAX_DEPTH,
+            requests_per_second=REAL_SITE_REQUESTS_PER_SECOND,
+        ),
+        "python_docs": SiteConfig(
+            site="python_docs",
+            seeds=(PYTHON_DOCS,),
+            allowed_prefixes=(PYTHON_DOCS,),
+            max_pages=PYTHON_DOCS_MAX_PAGES,
+            max_depth=PYTHON_DOCS_MAX_DEPTH,
+            requests_per_second=REAL_SITE_REQUESTS_PER_SECOND,
+            follow_next=True,
+        ),
         "testsite": SiteConfig(
             site="testsite",
             seeds=(normalize_url(f"{base}/docs/1"),),

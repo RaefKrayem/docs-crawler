@@ -1,4 +1,6 @@
+import time
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 
 import httpx2
 import pytest
@@ -118,3 +120,15 @@ def test_a_permanent_error_is_not_turned_into_a_temporary_one() -> None:
     with pytest.raises(httpx2.UnsupportedProtocol) as raised:
         fetch_with(raise_error(httpx2.UnsupportedProtocol("ftp")))
     assert classify(None, raised.value) is Outcome.FAIL
+
+
+def test_the_fetch_time_is_when_the_request_was_sent_not_when_it_arrived() -> None:
+    before = datetime.now(UTC)
+
+    def slow(request: httpx2.Request) -> httpx2.Response:
+        time.sleep(0.3)
+        return httpx2.Response(200, headers=HTML, text="<p>late</p>")
+
+    result = fetch_with(slow)
+
+    assert before <= result.fetched_at < before + timedelta(seconds=0.25)

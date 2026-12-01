@@ -136,3 +136,55 @@ def test_devdocs_fixture_relative_links_stay_inside_the_doc() -> None:
     html = (FIXTURES / "devdocs" / "js-array-map.html").read_text(encoding="utf-8")
     targets = {link.target_url for link in extract_links(html, page, "devdocs")}
     assert "https://devdocs.io/javascript/global_objects/array" in targets
+
+
+# --- pagination: the "next" link ---
+
+NEXT_PAGE = "https://docs.python.org/3/library/mailbox.html"
+
+
+def fixture_html(site: str, name: str) -> str:
+    return (FIXTURES / site / name).read_text(encoding="utf-8")
+
+
+def test_the_python_docs_next_link_in_the_head_is_followed() -> None:
+    links = extract_links(
+        fixture_html("python_docs", "json.html"), PAGE, "python_docs", follow_next=True
+    )
+    assert links[-1] == Link(
+        target_url=NEXT_PAGE, text="mailbox — Manipulate mailboxes in various formats"
+    )
+
+
+def test_without_follow_next_only_article_links_are_returned() -> None:
+    html = fixture_html("python_docs", "json.html")
+    targets = [link.target_url for link in extract_links(html, PAGE, "python_docs")]
+    assert NEXT_PAGE not in targets
+
+
+def test_a_next_anchor_outside_the_article_is_followed_by_its_text() -> None:
+    nav = '<div class="related"><a rel="next" href="pickle.html">pickle module</a></div>'
+    html = f'<html><body>{nav}<div class="body" role="main"><p>x</p></div></body></html>'
+    assert extract_links(html, PAGE, "python_docs", follow_next=True) == [
+        Link(target_url="https://docs.python.org/3/library/pickle.html", text="pickle module")
+    ]
+
+
+def test_a_page_without_a_next_link_adds_nothing() -> None:
+    assert links_in('<a href="os.html">os</a>') == extract_links(
+        '<html><body><div class="body" role="main"><a href="os.html">os</a></div></body></html>',
+        PAGE,
+        "python_docs",
+        follow_next=True,
+    )
+
+
+def test_a_next_link_already_in_the_article_is_kept_once() -> None:
+    head = '<link rel="next" title="pickle" href="pickle.html">'
+    html = (
+        f"<html><head>{head}</head><body>"
+        '<div class="body" role="main"><a href="pickle.html">pickle</a></div></body></html>'
+    )
+    assert extract_links(html, PAGE, "python_docs", follow_next=True) == [
+        Link(target_url="https://docs.python.org/3/library/pickle.html", text="pickle")
+    ]
