@@ -98,6 +98,18 @@ curl -b cookies.txt http://127.0.0.1:8000/api/auth/me
 curl http://127.0.0.1:8000/api/health
 ```
 
+**What a logged-in user can read** (every role):
+
+| Endpoint | What it gives |
+|---|---|
+| `GET /api/search?q=&site=` | Full-text search over each page's latest version (Postgres, GIN index): words match by their stem, `-word` excludes, `"..."` is a phrase; title matches rank higher. Snippets are HTML-escaped, matches in `<mark>` |
+| `GET /api/documents?site=&limit=&offset=` | Each page's latest version, newest first, with the total |
+| `GET /api/documents/{id}` | One version: its blocks, links, site fields, and whether the page was removed |
+| `GET /api/documents/{id}/versions` | Every stored version of that page |
+| `GET /api/documents/{id}/linked-from` | Documents that link to that page |
+| `GET /api/pages/{page_id}/raw` | The page's latest answer: status, time and raw HTML |
+| `GET /api/crawls`, `GET /api/crawls/{id}` | Crawls, newest first; one crawl's counters, documents stored, rejections and dead letters |
+
 ## The real sites
 
 Three documentation sites, one theme (programming documentation):
