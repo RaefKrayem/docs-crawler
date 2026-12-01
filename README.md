@@ -275,6 +275,21 @@ dies is given to another worker. Slow pages make this easy to see:
    The crawl still finishes with 40 pages, and the query above still returns no rows.
    Set `TESTSITE_LATENCY_MS` back to `0` and run `docker compose up -d` afterwards.
 
+## Sample export
+
+`export/` holds a sample of the crawled data: for each real site its first 120 pages by
+URL (so DevDocs' sample is its JavaScript docs), one JSON document per line, plus the
+test site's pages that have several versions. `export/README.md` lists the counts and
+explains each field. Every line is a cleaned document as the schema defines it, with its
+blocks (headings, paragraphs, lists, code and tables with rows and columns), links and
+site fields.
+
+To make it again from your own crawls (run on your PC, with the services up):
+
+```
+uv run python -m docs_crawler.export_sample --per-site 120 --out export
+```
+
 ## Run checks locally
 
 ```
