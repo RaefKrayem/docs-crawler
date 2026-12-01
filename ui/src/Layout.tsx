@@ -13,6 +13,7 @@ export function Layout() {
           <NavLink to="/" end>
             Dashboard
           </NavLink>
+          <NavLink to="/search">Search</NavLink>
         </nav>
         {me.data && (
           <span className="user">
