@@ -12,3 +12,5 @@
 htmlcov
 tests
 data
+# The UI has its own image (ui/Dockerfile); the backend image needs none of it.
+ui

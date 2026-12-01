@@ -1,0 +1,33 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: #1d2330;
+  background: #f6f7f9;
+  --accent: #2b59c3;
+  --line: #d9dde5;
+}
+body { margin: 0; }
+main { max-width: 1100px; margin: 0 auto; padding: 1rem; }
+h1 { font-size: 1.5rem; }
+button { cursor: pointer; padding: 0.35rem 0.8rem; border: 1px solid var(--line); border-radius: 4px; background: white; }
+button:disabled { cursor: default; opacity: 0.6; }
+input, select { padding: 0.35rem; border: 1px solid var(--line); border-radius: 4px; font: inherit; }
+.muted { color: #6b7280; }
+.error { color: #b42318; }
+
+.topbar { display: flex; gap: 1.5rem; align-items: center; padding: 0.6rem 1rem; background: white; border-bottom: 1px solid var(--line); }
+.topbar nav { display: flex; gap: 1rem; flex: 1; }
+.topbar a { color: inherit; text-decoration: none; }
+.topbar a.active { color: var(--accent); font-weight: 600; }
+.brand { font-weight: 700; }
+.user { display: flex; gap: 0.6rem; align-items: center; }
+.badge { padding: 0.1rem 0.5rem; border-radius: 999px; font-size: 0.8rem; }
+.badge.admin { background: #fde7c7; }
+.badge.viewer { background: #dbe8ff; }
+
+.login { max-width: 320px; margin: 4rem auto; display: grid; gap: 0.8rem; background: white; padding: 1.5rem; border: 1px solid var(--line); border-radius: 6px; }
+.login label { display: grid; gap: 0.3rem; }
+
+.health { display: flex; flex-wrap: wrap; gap: 1rem; padding: 0.6rem 0.8rem; background: white; border: 1px solid var(--line); border-radius: 6px; }
+.light.up::before, .light.down::before { content: "●"; margin-right: 0.3rem; }
+.light.up::before { color: #12a150; }
+.light.down::before { color: #d92d20; }
