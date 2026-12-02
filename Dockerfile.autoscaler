@@ -1,0 +1,7 @@
+# The autoscaler: Docker's own CLI image (it has `docker compose`) plus Python, running one
+# standard-library script. Its tag matches the Docker Engine the stack was built with.
+FROM docker:29.9.3-cli
+RUN apk add --no-cache python3
+COPY src/docs_crawler/autoscaler.py /app/autoscaler.py
+# -u: log lines appear at once in `docker compose logs`
+ENTRYPOINT ["python3", "-u", "/app/autoscaler.py"]

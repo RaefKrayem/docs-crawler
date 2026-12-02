@@ -138,6 +138,35 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # Scales the workers on the jobs waiting in the queue (src/docs_crawler/autoscaler.py).
+  # Off by default: start it with `docker compose --profile autoscale up -d`. It drives
+  # Docker through its socket, which is root-level access to the host's Docker: fine for a
+  # local demo, not for production, where the orchestrator's own autoscaler does this job.
+  # The project files (with .env) are mounted read-only, because `docker compose` needs
+  # them to add or remove workers exactly as `--scale` does on the host.
+  autoscaler:
+    profiles: ["autoscale"]
+    build:
+      context: .
+      dockerfile: Dockerfile.autoscaler
+    image: docs-crawler-autoscaler
+    environment:
+      RABBITMQ_USER: ${RABBITMQ_USER:?set RABBITMQ_USER in .env}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}
+      RABBITMQ_API_URL: http://rabbitmq:15672
+      AUTOSCALE_MIN_WORKERS: ${AUTOSCALE_MIN_WORKERS:-1}
+      AUTOSCALE_MAX_WORKERS: ${AUTOSCALE_MAX_WORKERS:-4}
+      AUTOSCALE_JOBS_PER_WORKER: ${AUTOSCALE_JOBS_PER_WORKER:-20}
+      AUTOSCALE_COOLDOWN_SECONDS: ${AUTOSCALE_COOLDOWN_SECONDS:-60}
+      AUTOSCALE_INTERVAL_SECONDS: ${AUTOSCALE_INTERVAL_SECONDS:-10}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - .:/project:ro
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
   # The web UI: nginx serves the built React app and passes /api to the api service.
   ui:
     build: ./ui
