@@ -5,6 +5,11 @@ import { api } from "../api";
 import { CRAWLS } from "../queryKeys";
 import { type CrawlMode, type CrawlSummary, type Site, SITES } from "../types";
 
+const MODES: { value: CrawlMode; label: string }[] = [
+  { value: "full", label: "Full" },
+  { value: "incremental", label: "Incremental" },
+];
+
 /** Admin only: queue a site's seeds for the workers. The API checks the role too. */
 export function StartCrawl({ onStarted }: { onStarted: (crawl: CrawlSummary) => void }) {
   const queryClient = useQueryClient();
@@ -30,9 +35,12 @@ export function StartCrawl({ onStarted }: { onStarted: (crawl: CrawlSummary) => 
   }
 
   return (
-    <form className="start-crawl" onSubmit={submit}>
-      <h2>Start a crawl</h2>
-      <label>
+    <form className="card padded side" onSubmit={submit} aria-label="Start a crawl">
+      <div className="card-head">
+        <h2>Start a crawl</h2>
+        <span className="admin-only">Admin only</span>
+      </div>
+      <label className="field">
         Site
         <select value={site} onChange={(e) => setSite(e.target.value as Site)}>
           {SITES.map((option) => (
@@ -42,17 +50,23 @@ export function StartCrawl({ onStarted }: { onStarted: (crawl: CrawlSummary) => 
           ))}
         </select>
       </label>
-      <fieldset>
-        <legend>Mode</legend>
-        {(["full", "incremental"] as const).map((option) => (
-          <label key={option}>
-            <input type="radio" name="mode" checked={mode === option} onChange={() => setMode(option)} />
-            {option}
-          </label>
-        ))}
-      </fieldset>
-      <label>
-        Page cap
+      <div className="field">
+        <span id="mode-label">Mode</span>
+        <div role="group" aria-labelledby="mode-label" className="segmented">
+          {MODES.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              aria-pressed={mode === option.value}
+              onClick={() => setMode(option.value)}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <label className="field">
+        Page cap (optional)
         <input
           type="number"
           min={1}
@@ -62,11 +76,11 @@ export function StartCrawl({ onStarted }: { onStarted: (crawl: CrawlSummary) => 
           onChange={(e) => setMaxPages(e.target.value)}
         />
       </label>
-      <button type="submit" disabled={start.isPending}>
+      <button type="submit" className="button" disabled={start.isPending}>
         {start.isPending ? "Starting…" : "Start crawl"}
       </button>
-      {start.isError && <p className="error">{start.error.message}</p>}
-      {start.isSuccess && <p className="muted">Started crawl #{start.data.id}.</p>}
+      {start.isError && <p className="form-message error">{start.error.message}</p>}
+      {start.isSuccess && <p className="form-message muted">Started crawl #{start.data.id}.</p>}
     </form>
   );
 }
