@@ -196,6 +196,51 @@ workers. To check that no page was fetched twice in crawl 7 (the answer is no ro
 SELECT page_id FROM fetches WHERE crawl_id = 7 GROUP BY page_id HAVING count(*) > 1;
 ```
 
+## Benchmark: 1, 2, 4 (and 8) workers
+
+![Pages per minute against workers](docs/benchmark/benchmark.png)
+
+Each run is a full crawl of the test site's 602 pages. The test site answers every page after
+200 ms, like a real site, and its rate limit is set to 1000 requests a second, so the rate
+limit is not what is measured. Each worker count ran 3 times; the table shows the median
+(every run is in [`docs/benchmark/results.csv`](docs/benchmark/results.csv)).
+
+| Workers | Time    | Pages/minute | Speed-up | Efficiency |
+|---------|---------|--------------|----------|------------|
+| 1       | 148.5 s | 243          | x1.00    | 100%       |
+| 2       | 77.1 s  | 469          | x1.93    | 96%        |
+| 4       | 39.1 s  | 924          | x3.80    | 95%        |
+| 8       | 24.2 s  | 1,489        | x6.12    | 77%        |
+
+**Up to 4 workers the speed grows almost perfectly.** A page takes a worker about 250 ms, and
+200 ms of that is waiting for the answer. Waiting costs nothing, so more workers simply wait
+side by side. The containers used about 1.5 of Docker's 4 CPUs even at 8 workers, so the CPU
+is not the limit.
+
+**At 8 workers it flattens (77%).** The crawl still reaches full speed within 2 seconds and
+ends 0.25 s after its last page, so the start and the end are not the cause. At full speed
+each page takes 0.31 s instead of 0.25 s. Sampling what the database sessions waited on
+during an 8-worker run showed why: about half of the waits were for a lock on one row, the
+crawl's own counters (`UPDATE crawls SET pages_fetched = pages_fetched + 1`), which every
+worker updates after every page, so they take turns. Almost all the rest were waits for the
+commit to reach the disk, one per page. Both are shared by all workers, so they grow with
+the worker count. Keeping the counters in Redis (or adding them up when they are read) and
+saving pages in small batches would push the bend further out.
+
+**More workers do not mean more traffic to a site.** The same benchmark with the test
+site's rate limit at 2 requests a second, 4 workers and 120 pages: 119 pages a minute (the
+limit allows 120), at most 2 requests in any second, and the smallest gap between two
+requests 0.50 s. The limit is shared by all workers through Redis, so adding workers cannot
+raise it.
+
+Run it yourself with the stack up (about 15 minutes; it puts the stack back to `.env`'s
+settings and 1 worker at the end):
+
+```
+uv run python -m docs_crawler.benchmark --workers 1 2 4 --runs 3     --out docs/benchmark/results.csv --chart docs/benchmark/benchmark.png
+uv run python -m docs_crawler.benchmark --workers 4 --runs 1 --rate 2 --max-pages 120     --out rate-capped.csv
+```
+
 ## Politeness: robots.txt and the shared rate limit
 
 **robots.txt.** Before a link is queued, the crawler asks the site's robots.txt whether it
