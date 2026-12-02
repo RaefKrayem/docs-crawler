@@ -190,15 +190,36 @@ main { max-width: 1200px; margin: 0 auto; padding: 28px 24px 48px; display: flex
 .dead-letters .error-text { min-width: 16rem; color: var(--red); white-space: normal; }
 .dead-letters td:last-child { text-align: right; }
 
-/* --- search (the old look, until the search page is redesigned) --- */
-.search { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-.search input { flex: 1; min-width: 14rem; }
-.search button { padding: 0 0.8rem; border: 1px solid var(--line); border-radius: 8px; background: white; }
-.hits { padding-left: 1.4rem; }
-.hits li { margin-bottom: 1.1rem; }
-.hits p { margin: 0.3rem 0 0; }
-.hit-title { font-size: 1.05rem; font-weight: 600; color: var(--accent); }
-mark { background: #fff1a8; padding: 0 0.1rem; }
+/* --- search --- */
+.searchbar { display: flex; gap: 10px; flex-wrap: wrap; }
+.search-box {
+  flex: 1 1 420px; min-width: 0; height: 52px; padding: 0 16px; display: flex; align-items: center; gap: 10px;
+  background: var(--surface); border: 2px solid var(--accent); border-radius: 12px;
+}
+.search-box input { flex: 1; min-width: 0; height: auto; padding: 0; border: 0; outline: none; background: transparent; font-size: 17px; }
+.search-box .hint { font-size: 12px; color: var(--muted); white-space: nowrap; }
+@media (max-width: 560px) { .search-box .hint { display: none; } }
+.searchbar .button { height: 52px; padding: 0 22px; border-radius: 12px; }
+
+.site-filter { flex: 1 1 220px; max-width: 260px; display: flex; flex-direction: column; gap: 6px; }
+@media (max-width: 860px) { .site-filter { max-width: none; } }
+.site-filter h2 { padding: 0 4px 4px; font-size: 12px; color: var(--muted); }
+.site-filter button {
+  height: 44px; padding: 0 12px; text-align: left; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--surface); font-weight: 500;
+}
+.site-filter button:hover { background: var(--bg); }
+.site-filter button[aria-pressed="true"] { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
+.site-filter p { margin: 10px 4px 0; font-size: 12px; color: var(--muted); }
+
+.results { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.results > p { margin: 0; font-size: 13px; color: var(--muted); }
+.hit { padding: 16px 18px; }
+.hit-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.hit-meta .mono { word-break: break-all; }
+.hit-title { display: block; margin-top: 6px; font-size: 18px; font-weight: 600; text-decoration: none; }
+.hit p { margin: 6px 0 0; font-size: 14.5px; line-height: 1.6; color: var(--text-soft); }
+mark { background: #ffe58a; color: inherit; padding: 0 2px; border-radius: 3px; }
 
 /* --- document (the old look, until the document page is redesigned) --- */
 .document { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 1.5rem; align-items: start; }
