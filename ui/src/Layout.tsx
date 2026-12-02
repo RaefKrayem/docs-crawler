@@ -1,6 +1,7 @@
 import { NavLink, Outlet } from "react-router";
 
 import { useLogout, useMe } from "./auth";
+import { Brand } from "./Brand";
 
 export function Layout() {
   const me = useMe();
@@ -8,21 +9,24 @@ export function Layout() {
   return (
     <>
       <header className="topbar">
-        <span className="brand">docs-crawler</span>
-        <nav>
-          <NavLink to="/" end>
-            Dashboard
-          </NavLink>
-          <NavLink to="/search">Search</NavLink>
-        </nav>
-        {me.data && (
-          <span className="user">
-            {me.data.username} <span className={`badge ${me.data.role}`}>{me.data.role}</span>
-            <button type="button" onClick={() => logout.mutate()} disabled={logout.isPending}>
-              Log out
-            </button>
-          </span>
-        )}
+        <div className="topbar-inner">
+          <Brand />
+          <nav>
+            <NavLink to="/" end>
+              Dashboard
+            </NavLink>
+            <NavLink to="/search">Search</NavLink>
+          </nav>
+          {me.data && (
+            <div className="user">
+              <span>{me.data.username}</span>
+              <span className={`role ${me.data.role}`}>{me.data.role}</span>
+              <button type="button" className="link-button" onClick={() => logout.mutate()} disabled={logout.isPending}>
+                Log out
+              </button>
+            </div>
+          )}
+        </div>
       </header>
       <main>
         <Outlet />
