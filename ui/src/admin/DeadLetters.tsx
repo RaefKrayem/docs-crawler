@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, REFRESH_EVERY_MS } from "../api";
-import { formatTime } from "../format";
+import { formatShortTime, formatTime, withoutScheme } from "../format";
 import { CRAWLS } from "../queryKeys";
 import type { DeadLetter, Retried } from "../types";
 
@@ -24,54 +24,64 @@ export function DeadLetters() {
   });
 
   return (
-    <section>
-      <h2>Dead letters</h2>
+    <section className="card wide" aria-label="Dead letters">
+      <div className="card-head">
+        <h2>Dead letters</h2>
+        <span className="admin-only">Admin only</span>
+      </div>
       {retry.isError && (
-        <p className="error">
+        <p className="empty error">
           Dead letter #{retry.variables}: {retry.error.message}
         </p>
       )}
-      {letters.isError && <p className="error">{letters.error.message}</p>}
-      {letters.data?.length === 0 && <p className="muted">No dead letters.</p>}
+      {letters.isError && <p className="empty error">{letters.error.message}</p>}
+      {letters.data?.length === 0 && <p className="empty muted">No dead letters: every URL worked in the end.</p>}
       {letters.data && letters.data.length > 0 && (
-        <table className="dead-letters">
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>Crawl</th>
-              <th>URL</th>
-              <th>Last error</th>
-              <th>Attempts</th>
-              <th>Failed at</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {letters.data.map((letter) => (
-              <tr key={letter.id}>
-                <td>{letter.id}</td>
-                <td>#{letter.crawl_id}</td>
-                <td className="url">{letter.url}</td>
-                <td>{letter.last_error}</td>
-                <td>{letter.attempts}</td>
-                <td>{formatTime(letter.created_at)}</td>
-                <td>
-                  {letter.retried_at === null ? (
-                    <button
-                      type="button"
-                      onClick={() => retry.mutate(letter.id)}
-                      disabled={retry.isPending && retry.variables === letter.id}
-                    >
-                      Retry
-                    </button>
-                  ) : (
-                    <span className="muted">sent back {formatTime(letter.retried_at)}</span>
-                  )}
-                </td>
+        <div className="scroll-x">
+          <table className="data dead-letters">
+            <thead>
+              <tr>
+                <th>URL</th>
+                <th>Crawl</th>
+                <th>Last error</th>
+                <th>Tries</th>
+                <th>Failed at</th>
+                <th>
+                  <span className="visually-hidden">Action</span>
+                </th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {letters.data.map((letter) => (
+                <tr key={letter.id}>
+                  <td className="url">{withoutScheme(letter.url)}</td>
+                  <td>#{letter.crawl_id}</td>
+                  <td className="error-text">{letter.last_error}</td>
+                  <td>{letter.attempts}</td>
+                  <td className="muted" title={formatTime(letter.created_at)}>
+                    {formatShortTime(letter.created_at)}
+                  </td>
+                  <td>
+                    {letter.retried_at === null ? (
+                      <button
+                        type="button"
+                        className="button secondary"
+                        onClick={() => retry.mutate(letter.id)}
+                        disabled={retry.isPending && retry.variables === letter.id}
+                      >
+                        Retry
+                      </button>
+                    ) : (
+                      <span className="pill ok" title={formatTime(letter.retried_at)}>
+                        sent back
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </section>
   );

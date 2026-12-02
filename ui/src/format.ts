@@ -5,6 +5,22 @@ export function formatTime(iso: string | null): string {
   return iso === null ? "–" : new Date(iso).toLocaleString();
 }
 
+/** For tables: the hour and minute if it was today, otherwise the day ("Dec 1"). */
+export function formatShortTime(iso: string | null): string {
+  if (iso === null) {
+    return "–";
+  }
+  const time = new Date(iso);
+  return time.toDateString() === new Date().toDateString()
+    ? time.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : time.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
 export function siteLabel(site: Site): string {
   return SITES.find((known) => known.value === site)?.label ?? site;
+}
+
+/** A URL without "https://", which every crawled URL has. */
+export function withoutScheme(url: string): string {
+  return url.replace(/^https?:\/\//, "");
 }
