@@ -102,6 +102,12 @@ jobs:
         run: docker compose run --rm --no-deps worker sh -c 'python -c "import docs_crawler" && test "$(id -u)" != 0'
       - name: The UI's nginx configuration is valid
         run: docker compose run --rm --no-deps ui nginx -t
+      - name: The autoscaler image has docker compose, and its script needs only Python
+        run: |
+          docker compose --profile autoscale config --quiet
+          docker compose --profile autoscale build autoscaler
+          docker compose --profile autoscale run --rm --no-deps --entrypoint sh autoscaler \
+            -c 'docker compose version && cd /app && python3 -c "import autoscaler"'
   ui:
     runs-on: ubuntu-latest
     defaults:

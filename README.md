@@ -241,6 +241,47 @@ uv run python -m docs_crawler.benchmark --workers 1 2 4 --runs 3     --out docs/
 uv run python -m docs_crawler.benchmark --workers 4 --runs 1 --rate 2 --max-pages 120     --out rate-capped.csv
 ```
 
+## Autoscaling (bonus)
+
+The `autoscaler` service adds and removes workers by itself, from the number of jobs waiting
+in the queue. It is off by default; start it with:
+
+```
+docker compose --profile autoscale up -d
+docker compose logs -f autoscaler
+```
+
+Every 10 seconds it reads the jobs **ready** in the crawl queue from RabbitMQ's management
+API, counts the running workers, and runs `docker compose up --scale worker=N` itself:
+
+- **One worker per 20 ready jobs**, between 1 and 4 (`AUTOSCALE_*` in `.env`).
+- **Up at once, down slowly:** it adds workers as soon as jobs pile up, but removes only one
+  at a time, and only 60 seconds after the last change, so a short dip does not stop
+  workers that are needed again a moment later.
+- **Only ready jobs count.** Jobs waiting for a rate-limit slot or a retry wait with a worker
+  as delayed messages; more workers would not make them go faster.
+
+On a 602-page crawl of the test site (200 ms per page) it went from 1 to 2 workers at 39
+ready jobs, to 4 at 94, and the crawl finished in 78 seconds; afterwards it went down to 3,
+2 and 1, one step a minute. Each decision is one log line:
+
+```
+INFO ready=94 workers=2 target=4 (up to 4)
+INFO ready=0 workers=4 target=4 (1 would do; waiting 10 s more)
+INFO ready=0 workers=4 target=3 (down one, towards 1)
+```
+
+How it works: the container is Docker's CLI image plus Python, running
+`src/docs_crawler/autoscaler.py`, which uses only the standard library. It reads its own
+compose project from its container's labels, so it scales the right stack, and it gets the
+project files (read-only) so `docker compose` adds workers exactly as `--scale` does.
+While it runs, it owns the worker count: a manual `--scale` is changed back at its next check.
+
+**Security:** it controls Docker through the mounted Docker socket, which is root-level access
+to the host's Docker. That is acceptable for a local demo. In production the orchestrator
+scales on the same signal instead (for example Kubernetes with KEDA reading the RabbitMQ
+queue length), and no container gets the socket.
+
 ## Politeness: robots.txt and the shared rate limit
 
 **robots.txt.** Before a link is queued, the crawler asks the site's robots.txt whether it
