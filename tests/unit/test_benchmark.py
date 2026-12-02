@@ -75,6 +75,7 @@ def test_the_csv_keeps_every_run(tmp_path: Path) -> None:
 
     assert read_csv(path) == runs
     assert path.read_text(encoding="utf-8").splitlines()[1] == "1,1,101,120.50,600,298.8"
+    assert b"\r\n" not in path.read_bytes()  # LF, like every file in the repo
 
 
 def test_the_chart_is_drawn_to_a_png(tmp_path: Path) -> None:

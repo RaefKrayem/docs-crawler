@@ -111,7 +111,7 @@ def nodes_online(ping_output: str) -> int:
 def write_csv(runs: Sequence[Run], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as file:
-        writer = csv.writer(file)
+        writer = csv.writer(file, lineterminator="\n")  # the repo's line ending, not CRLF
         writer.writerow(CSV_FIELDS)
         for run in runs:
             writer.writerow(
