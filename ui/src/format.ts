@@ -16,6 +16,11 @@ export function formatShortTime(iso: string | null): string {
     : time.toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
+/** A day and time, short enough for a side panel ("Nov 30, 08:30 PM"). */
+export function formatDayTime(iso: string): string {
+  return new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
 export function siteLabel(site: Site): string {
   return SITES.find((known) => known.value === site)?.label ?? site;
 }
