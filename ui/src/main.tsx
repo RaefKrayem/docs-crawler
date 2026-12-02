@@ -7,7 +7,9 @@ import { ApiError } from "./api";
 import { ME, RequireLogin } from "./auth";
 import { Layout } from "./Layout";
 import { Dashboard } from "./pages/Dashboard";
+import { Document } from "./pages/Document";
 import { Login } from "./pages/Login";
+import { Search } from "./pages/Search";
 import "./styles.css";
 
 const queryClient = new QueryClient({
@@ -43,6 +45,8 @@ createRoot(root).render(
             }
           >
             <Route index element={<Dashboard />} />
+            <Route path="search" element={<Search />} />
+            <Route path="documents/:id" element={<Document />} />
             <Route path="*" element={<p className="muted">There is no page at this address.</p>} />
           </Route>
         </Routes>
