@@ -258,11 +258,16 @@ export function Dashboard() {
             <CrawlsTable crawls={crawls.data} shown={shown} onSelect={setSelected} />
           )}
         </section>
-        {shown !== null && <CrawlPanel id={shown} />}
+        {/* The form sits at the top, so an admin can start a crawl without scrolling. */}
+        {(isAdmin || shown !== null) && (
+          <div className="side stack">
+            {isAdmin && <StartCrawl onStarted={(crawl) => setSelected(crawl.id)} />}
+            {shown !== null && <CrawlPanel id={shown} />}
+          </div>
+        )}
       </div>
       {isAdmin && (
         <div className="row">
-          <StartCrawl onStarted={(crawl) => setSelected(crawl.id)} />
           <DeadLetters />
         </div>
       )}
