@@ -2,6 +2,9 @@
 
 Distributed, fault-tolerant documentation crawler (ForwardMena Phase 1).
 
+The Phase 1 report covers the sites, architecture, data model, technology choices, fault
+tolerance, the scaling benchmark and compliance: [`docs/report.pdf`](docs/report.pdf).
+
 **Status:** in progress
 
 ## Prerequisites
