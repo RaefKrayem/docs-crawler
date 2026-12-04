@@ -28,17 +28,24 @@ function refreshSession(): Promise<boolean> {
   return refreshing;
 }
 
-async function request<T>(method: string, path: string, body?: unknown, retry = true): Promise<T> {
+async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  headers: Record<string, string> = {},
+  retry = true,
+): Promise<T> {
   const response = await fetch(`/api${path}`, {
     method,
     credentials: "same-origin",
-    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    headers: body === undefined ? headers : { ...headers, "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  // An expired access token: refresh once and try again.
+  // An expired access token: refresh once and try again (with the same headers, so an
+  // Idempotency-Key makes the second try safe).
   if (response.status === 401 && retry && !NO_REFRESH.has(path)) {
     if (await refreshSession()) {
-      return request<T>(method, path, body, false);
+      return request<T>(method, path, body, headers, false);
     }
   }
   if (!response.ok) {
@@ -71,5 +78,12 @@ export const REFRESH_EVERY_MS = 2000;
 
 export const api = {
   get: <T>(path: string) => request<T>("GET", path),
-  post: <T>(path: string, body?: unknown) => request<T>("POST", path, body),
+  post: <T>(path: string, body?: unknown, headers?: Record<string, string>) =>
+    request<T>("POST", path, body, headers),
 };
+
+/** A random Idempotency-Key. getRandomValues, unlike randomUUID, also works over plain HTTP. */
+export function newIdempotencyKey(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}

@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
@@ -18,10 +18,12 @@ from docs_crawler.crawler.pipeline import (
     start_crawl,
 )
 from docs_crawler.db.models import Crawl, CrawlMode, DeadLetter
+from docs_crawler.db.repository import CrawlAlreadyStartedError
 from docs_crawler.processing.clean import Site
 
 router = APIRouter()
 ADMIN_ONLY = "Admin only."
+MAX_IDEMPOTENCY_KEY_LENGTH = 255
 
 
 class NewCrawl(BaseModel):
@@ -55,18 +57,50 @@ class Retried(BaseModel):
     summary="Start a crawl of one site",
     description=f"{ADMIN_ONLY} The site's seeds are queued for the workers. 409 if the site "
     "cannot be crawled now (a seed blocked by robots.txt, or no browser for a site that "
-    "needs one); 422 for a page cap above the site's own.",
+    "needs one); 422 for a page cap above the site's own.\n\n"
+    "Send an `Idempotency-Key` (for example a random UUID) to make the request safe to "
+    "send again: a repeat with the same key starts nothing and returns the crawl the first "
+    "request started, with the header `Idempotent-Replayed: true`. A key belongs to one "
+    "request: reusing it for a different site, mode or page cap is a 422.",
 )
 def create_crawl(
-    new: NewCrawl, session: SessionDep, deps: PipelineDep, admin: AdminDep
+    new: NewCrawl,
+    session: SessionDep,
+    deps: PipelineDep,
+    admin: AdminDep,
+    response: Response,
+    idempotency_key: Annotated[
+        str | None,
+        Header(
+            min_length=1,
+            max_length=MAX_IDEMPOTENCY_KEY_LENGTH,
+            description="Any unique string per intended crawl; resend it on a retry.",
+        ),
+    ] = None,
 ) -> CrawlSummary:
     config = deps.configs[new.site]
     if new.max_pages is not None and new.max_pages > config.max_pages:
         raise HTTPException(422, f"max_pages can be at most {config.max_pages} for {new.site}.")
+    max_pages = new.max_pages or config.max_pages
     try:
-        crawl_id = start_crawl(deps, config, new.max_pages or config.max_pages, new.mode)
+        crawl_id = start_crawl(
+            deps,
+            config,
+            max_pages,
+            new.mode,
+            requested_by=admin.id,
+            idempotency_key=idempotency_key,
+        )
     except (SeedBlockedError, BrowserNotConfiguredError) as error:
         raise HTTPException(409, str(error)) from error
+    except CrawlAlreadyStartedError as already:
+        first = session.get_one(Crawl, already.crawl_id)
+        if (first.site, first.mode, first.max_pages) != (new.site, new.mode, max_pages):
+            raise HTTPException(
+                422, "This Idempotency-Key was already used for a different crawl; send a new key."
+            ) from already
+        response.headers["Idempotent-Replayed"] = "true"
+        return CrawlSummary.model_validate(first, from_attributes=True)
     return CrawlSummary.model_validate(session.get_one(Crawl, crawl_id), from_attributes=True)
 
 

@@ -187,14 +187,21 @@ class PageResult:
 
 
 def start_crawl(
-    deps: PipelineDeps, config: SiteConfig, max_pages: int, mode: CrawlMode = "full"
+    deps: PipelineDeps,
+    config: SiteConfig,
+    max_pages: int,
+    mode: CrawlMode = "full",
+    *,
+    requested_by: int | None = None,
+    idempotency_key: str | None = None,
 ) -> int:
     """Create a running crawl of `config`'s site, queue its seeds, and return its id.
 
     The crawl row is committed first, so jobs never refer to a crawl that does not exist.
     If the seeds cannot be queued (RabbitMQ down), the crawl is marked failed instead of
     staying "running" forever, and the error is raised. Raises SeedBlockedError, before
-    anything is created, if robots.txt does not allow a seed.
+    anything is created, if robots.txt does not allow a seed, and CrawlAlreadyStartedError,
+    queuing nothing, if `requested_by` already used `idempotency_key`.
     """
     if config.render == "browser" and deps.browser is None:
         raise BrowserNotConfiguredError(f"{config.site} needs the browser: set BROWSER_URL")
@@ -203,7 +210,13 @@ def start_crawl(
         raise SeedBlockedError(f"robots.txt does not allow the seed {', '.join(blocked)}")
     with deps.session_factory.begin() as session:
         crawl_id = create_crawl(
-            session, site=config.site, mode=mode, max_pages=max_pages, seeds=config.seeds
+            session,
+            site=config.site,
+            mode=mode,
+            max_pages=max_pages,
+            seeds=config.seeds,
+            requested_by=requested_by,
+            idempotency_key=idempotency_key,
         )
     try:
         for seed in config.seeds:

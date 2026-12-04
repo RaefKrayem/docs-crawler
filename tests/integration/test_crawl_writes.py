@@ -10,8 +10,18 @@ from sqlalchemy.orm import Session
 
 from docs_crawler.crawler.fetch import FetchResult
 from docs_crawler.crawler.links import Link as FoundLink
-from docs_crawler.db.models import Base, Crawl, DeadLetter, DocumentEvent, Fetch, Link, Page
+from docs_crawler.db.models import (
+    Base,
+    Crawl,
+    DeadLetter,
+    DocumentEvent,
+    Fetch,
+    Link,
+    Page,
+    User,
+)
 from docs_crawler.db.repository import (
+    CrawlAlreadyStartedError,
     add_document_event,
     count_fetch,
     create_crawl,
@@ -125,6 +135,27 @@ def test_a_crawl_finishes_once(session: Session) -> None:
     session.refresh(crawl)
     assert (crawl.status, crawl.pages_queued) == ("finished", 7)
     assert crawl.finished_at is not None
+
+
+def test_an_idempotency_key_starts_one_crawl_per_admin(session: Session) -> None:
+    admin, other_admin = (
+        User(username=f"admin-{uuid4().hex[:8]}", password_hash="not-a-hash", role="admin")
+        for _ in range(2)
+    )
+    session.add_all([admin, other_admin])
+    session.flush()
+    first = new_crawl(session, requested_by=admin.id, idempotency_key="key-1")
+
+    with pytest.raises(CrawlAlreadyStartedError) as repeat:
+        new_crawl(session, requested_by=admin.id, idempotency_key="key-1")
+
+    assert repeat.value.crawl_id == first
+    with_key_1 = select(func.count()).where(Crawl.idempotency_key == "key-1")
+    assert session.scalar(with_key_1.where(Crawl.requested_by == admin.id)) == 1
+    # A key is the admin's own; a new key, or none at all, is a new crawl.
+    assert new_crawl(session, requested_by=other_admin.id, idempotency_key="key-1") != first
+    assert new_crawl(session, requested_by=admin.id, idempotency_key="key-2") != first
+    assert new_crawl(session) != new_crawl(session)
 
 
 # --- fetches ---
