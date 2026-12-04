@@ -121,6 +121,51 @@ def test_a_site_that_cannot_be_crawled_now_is_a_conflict(
     assert "BROWSER_URL" in answer.json()["detail"]
 
 
+def test_a_resent_request_with_the_same_idempotency_key_starts_one_crawl(
+    admin: TestClient, deps: PipelineDeps, sent: list[CrawlJob], redis_client: Redis
+) -> None:
+    client = with_deps(admin, deps)
+    request = {"site": "testsite", "max_pages": 5}
+    key = {"Idempotency-Key": "start-testsite-1"}
+
+    first = client.post("/api/crawls", json=request, headers=key)
+    again = client.post("/api/crawls", json=request, headers=key)
+
+    forget_crawls(redis_client, first.json()["id"])
+    assert (first.status_code, again.status_code) == (201, 201)
+    assert again.json() == first.json()
+    assert "Idempotent-Replayed" not in first.headers
+    assert again.headers["Idempotent-Replayed"] == "true"
+    assert len(sent) == 1  # the seed was queued once
+
+
+def test_an_idempotency_key_reused_for_another_crawl_is_refused(
+    admin: TestClient, deps: PipelineDeps, sent: list[CrawlJob], redis_client: Redis
+) -> None:
+    client = with_deps(admin, deps)
+    key = {"Idempotency-Key": "start-testsite-2"}
+    first = client.post("/api/crawls", json={"site": "testsite", "max_pages": 5}, headers=key)
+
+    other = client.post("/api/crawls", json={"site": "testsite", "max_pages": 6}, headers=key)
+
+    forget_crawls(redis_client, first.json()["id"])
+    assert other.status_code == 422
+    assert "Idempotency-Key" in other.json()["detail"]
+    assert len(sent) == 1
+
+
+def test_requests_without_an_idempotency_key_each_start_a_crawl(
+    admin: TestClient, deps: PipelineDeps, redis_client: Redis
+) -> None:
+    client = with_deps(admin, deps)
+    request = {"site": "testsite", "max_pages": 5}
+
+    ids = [client.post("/api/crawls", json=request).json()["id"] for _ in range(2)]
+
+    forget_crawls(redis_client, *ids)
+    assert ids[0] != ids[1]
+
+
 # --- dead letters ---
 
 

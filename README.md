@@ -126,6 +126,18 @@ curl -b admin.txt -H "Content-Type: application/json" -d '{"site": "testsite", "
 curl -b admin.txt http://127.0.0.1:8000/api/dlq
 ```
 
+**Sending `POST /api/crawls` again is safe with an `Idempotency-Key`.** Send any unique
+string (for example a UUID) per crawl you mean to start. If the answer is lost and you send
+the same request with the same key, no second crawl starts: you get the first crawl back
+with the header `Idempotent-Replayed: true`. The same key with a different site, mode or
+page cap is a 422. Keys belong to the admin who sent them, and Postgres enforces them with
+a unique constraint, so even two requests sent at the same moment start one crawl. The UI
+sends a new key for each crawl, and the same key when it retries after a session refresh.
+
+```
+curl -b admin.txt -H "Content-Type: application/json" -H "Idempotency-Key: crawl-testsite-1"      -d '{"site": "testsite", "max_pages": 50}' http://127.0.0.1:8000/api/crawls
+```
+
 ## The real sites
 
 Three documentation sites, one theme (programming documentation):
