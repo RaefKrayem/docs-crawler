@@ -90,6 +90,9 @@ class Crawl(Base):
             "pages_queued >= 0 AND pages_fetched >= 0 AND pages_failed >= 0",
             name="counters_not_negative",
         ),
+        # One crawl per key and admin, even for two requests at once (see create_crawl).
+        # NULLs never collide, so crawls started without a key are not limited.
+        UniqueConstraint("requested_by", "idempotency_key"),
     )
 
     id: Mapped[int] = bigint_id()
@@ -107,6 +110,10 @@ class Crawl(Base):
     pages_queued: Mapped[int] = mapped_column(server_default="0")
     pages_fetched: Mapped[int] = mapped_column(server_default="0")
     pages_failed: Mapped[int] = mapped_column(server_default="0")
+    # Who asked for the crawl through the API, and the Idempotency-Key they sent with it.
+    # Both are NULL for crawls started from the command line.
+    requested_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    idempotency_key: Mapped[str | None] = mapped_column(Text)
 
 
 class Page(Base):

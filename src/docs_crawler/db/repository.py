@@ -41,21 +41,54 @@ from docs_crawler.processing.clean import Site
 from docs_crawler.processing.schema import CleanDocument
 
 
+class CrawlAlreadyStartedError(Exception):
+    """The admin already started a crawl with this Idempotency-Key; nothing new was made."""
+
+    def __init__(self, crawl_id: int) -> None:
+        super().__init__(f"crawl {crawl_id} was already started with this Idempotency-Key")
+        self.crawl_id = crawl_id
+
+
 def create_crawl(
-    session: Session, *, site: Site, mode: CrawlMode, max_pages: int, seeds: Sequence[str]
+    session: Session,
+    *,
+    site: Site,
+    mode: CrawlMode,
+    max_pages: int,
+    seeds: Sequence[str],
+    requested_by: int | None = None,
+    idempotency_key: str | None = None,
 ) -> int:
-    """Create a crawl that is running from now on, and return its id."""
-    crawl = Crawl(
-        site=site,
-        mode=mode,
-        max_pages=max_pages,
-        seeds=list(seeds),
-        status="running",
-        started_at=datetime.now(UTC),
-    )
-    session.add(crawl)
-    session.flush()  # assigns the id
-    return crawl.id
+    """Create a crawl that is running from now on, and return its id.
+
+    Raises CrawlAlreadyStartedError if `requested_by` already started a crawl with
+    `idempotency_key`. The unique constraint decides, so of two requests sent at once
+    with the same key only one creates a crawl: Postgres makes the second wait for the
+    first one's transaction, then reports the conflict.
+    """
+    inserted = session.execute(
+        insert(Crawl)
+        .values(
+            site=site,
+            mode=mode,
+            max_pages=max_pages,
+            seeds=list(seeds),
+            status="running",
+            started_at=datetime.now(UTC),
+            requested_by=requested_by,
+            idempotency_key=idempotency_key,
+        )
+        .on_conflict_do_nothing(index_elements=[Crawl.requested_by, Crawl.idempotency_key])
+        .returning(Crawl.id)
+    ).scalar_one_or_none()
+    if inserted is not None:
+        return inserted
+    existing = session.execute(
+        select(Crawl.id).where(
+            Crawl.requested_by == requested_by, Crawl.idempotency_key == idempotency_key
+        )
+    ).scalar_one()
+    raise CrawlAlreadyStartedError(existing)
 
 
 def upsert_page(session: Session, *, site: Site, url: str) -> int:
