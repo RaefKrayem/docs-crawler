@@ -9,8 +9,10 @@ its documents is kept.
 import uuid
 from collections.abc import Iterable
 from datetime import datetime
+from decimal import Decimal
 from typing import Final, Literal, get_args
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
@@ -20,6 +22,7 @@ from sqlalchemy import (
     Identity,
     Index,
     MetaData,
+    Numeric,
     Text,
     UniqueConstraint,
     func,
@@ -32,12 +35,21 @@ from docs_crawler.processing.clean import Site
 CrawlMode = Literal["full", "incremental"]
 EventType = Literal["created", "changed"]
 Role = Literal["admin", "viewer"]
+# The two chunking settings Phase 2 compares (task E4).
+Chunker = Literal["section", "window"]
+# What a model call was for; the cost report adds up model_calls per purpose.
+ModelPurpose = Literal["embed_documents", "embed_query", "answer", "extract", "judge"]
 
 SITES: Final = get_args(Site)
 CRAWL_MODES: Final = get_args(CrawlMode)
 CRAWL_STATUSES: Final = ("pending", "running", "finished", "failed")
 EVENT_TYPES: Final = get_args(EventType)
 ROLES: Final = get_args(Role)
+CHUNKERS: Final = get_args(Chunker)
+MODEL_PURPOSES: Final = get_args(ModelPurpose)
+# Fixed by the column type: another size needs a migration and a full re-embedding.
+EMBED_DIM: Final = 768
+SHA256_HEX = "~ '^[0-9a-f]{64}$'"
 
 # Fixed names for every constraint and index, so Alembic migrations can refer to them
 # (and drop them) by a name that does not change between databases.
@@ -164,7 +176,7 @@ class Document(Base):
         # The same content is stored once per page, however often it is crawled.
         UniqueConstraint("page_id", "content_hash"),
         CheckConstraint("version >= 1", name="version_positive"),
-        CheckConstraint("content_hash ~ '^[0-9a-f]{64}$'", name="content_hash_sha256"),
+        CheckConstraint(f"content_hash {SHA256_HEX}", name="content_hash_sha256"),
         Index(None, "search", postgresql_using="gin"),
     )
 
@@ -242,6 +254,97 @@ class DocumentEvent(Base):
     event_type: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = created_now()
     processed_at: Mapped[datetime | None]
+
+
+class Chunk(Base):
+    """A piece of one document version, the unit that RAG searches and cites.
+
+    Every version of a page is chunked with both settings (`chunker`). When a page gets a
+    new version, the chunks of its older versions are set `is_current = false`, so search
+    never returns outdated text, but they are kept, like the versions themselves.
+    """
+
+    __tablename__ = "chunks"
+    __table_args__ = (
+        # Chunking a version again (a job that runs twice) gives the same positions.
+        UniqueConstraint("document_id", "chunker", "position"),
+        CheckConstraint(one_of("site", SITES), name="site"),
+        CheckConstraint(one_of("chunker", CHUNKERS), name="chunker"),
+        CheckConstraint("position >= 0", name="position_not_negative"),
+        CheckConstraint("version >= 1", name="version_positive"),
+        CheckConstraint(f"text_hash {SHA256_HEX}", name="text_hash_sha256"),
+        CheckConstraint("token_estimate >= 1", name="token_estimate_positive"),
+        Index(None, "page_id", "chunker"),  # "this page's chunks", to switch old ones off
+        Index(None, "search", postgresql_using="gin"),
+        # Approximate nearest neighbours by cosine distance (the <=> operator). HNSW, not
+        # IVFFlat: IVFFlat builds its clusters from the rows already in the table, so an
+        # index made before the chunks are embedded would cluster badly.
+        Index(
+            None,
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
+
+    id: Mapped[int] = bigint_id()
+    document_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("documents.id"))
+    # Copied from the document and its page, so search filters and citations need no join.
+    page_id: Mapped[int] = mapped_column(ForeignKey("pages.id"))
+    version: Mapped[int]
+    site: Mapped[str] = mapped_column(Text)
+    url: Mapped[str] = mapped_column(Text)
+    chunker: Mapped[str] = mapped_column(Text)
+    position: Mapped[int]  # order within the document version, from 0
+    heading_path: Mapped[list[str]] = mapped_column(JSONB)
+    text: Mapped[str] = mapped_column(Text)  # what is embedded, searched and cited
+    text_hash: Mapped[str] = mapped_column(Text)  # sha256 of text: the embedding cache key
+    token_estimate: Mapped[int]
+    # NULL until the indexing job has embedded it.
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBED_DIM))
+    search: Mapped[str] = mapped_column(
+        TSVECTOR, Computed("to_tsvector('english'::regconfig, text)", persisted=True), deferred=True
+    )
+    is_current: Mapped[bool] = mapped_column(server_default="true")
+    created_at: Mapped[datetime] = created_now()
+
+
+class EmbeddingCache(Base):
+    """Embeddings by text, so the same text is never paid for twice (re-runs, re-crawls)."""
+
+    __tablename__ = "embedding_cache"
+    __table_args__ = (CheckConstraint(f"text_hash {SHA256_HEX}", name="text_hash_sha256"),)
+
+    text_hash: Mapped[str] = mapped_column(Text, primary_key=True)
+    # A different model or size gives different numbers for the same text.
+    model: Mapped[str] = mapped_column(Text, primary_key=True)
+    dimensions: Mapped[int] = mapped_column(primary_key=True)
+    embedding: Mapped[list[float]] = mapped_column(Vector())  # any size: no index needed
+    created_at: Mapped[datetime] = created_now()
+
+
+class ModelCall(Base):
+    """One paid call to a model, with its tokens and cost: the source of the cost report."""
+
+    __tablename__ = "model_calls"
+    __table_args__ = (
+        CheckConstraint(one_of("purpose", MODEL_PURPOSES), name="purpose"),
+        CheckConstraint(
+            "input_tokens >= 0 AND output_tokens >= 0 AND cached_tokens >= 0",
+            name="tokens_not_negative",
+        ),
+        CheckConstraint("cost_usd >= 0", name="cost_not_negative"),
+    )
+
+    id: Mapped[int] = bigint_id()
+    purpose: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(Text)
+    input_tokens: Mapped[int]
+    output_tokens: Mapped[int]
+    cached_tokens: Mapped[int] = mapped_column(server_default="0")  # part of input_tokens
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 8))
+    duration_ms: Mapped[int]
+    created_at: Mapped[datetime] = created_now()
 
 
 class User(Base):
