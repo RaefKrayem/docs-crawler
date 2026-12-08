@@ -6,7 +6,8 @@ from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel
 
 from docs_crawler.api.deps import get_health_probe
-from docs_crawler.api.health_probe import HealthProbe
+from docs_crawler.api.health_probe import CRAWL_QUEUE, HealthProbe
+from docs_crawler.worker.app import MODEL_QUEUES
 
 router = APIRouter(tags=["health"])
 
@@ -16,11 +17,19 @@ class Health(BaseModel):
     database: bool
     redis: bool
     rabbitmq: bool
-    queue_length: int | None  # jobs waiting; None when RabbitMQ is down
-    active_workers: int
+    queue_length: int | None  # crawl jobs waiting; None when RabbitMQ is down
+    active_workers: int  # crawl workers and model workers together
+    # Phase 2 model jobs waiting, per queue (index, extract, ask).
+    model_queues: dict[str, int | None]
 
 
-def summarize(database: bool, redis: bool, queue_length: int | None, workers: int) -> Health:
+def summarize(
+    database: bool,
+    redis: bool,
+    queue_length: int | None,
+    workers: int,
+    model_queues: dict[str, int | None],
+) -> Health:
     """down: a service the crawler needs is unreachable; degraded: no worker is running."""
     rabbitmq = queue_length is not None
     if not (database and redis and rabbitmq):
@@ -36,6 +45,7 @@ def summarize(database: bool, redis: bool, queue_length: int | None, workers: in
         rabbitmq=rabbitmq,
         queue_length=queue_length,
         active_workers=workers,
+        model_queues=model_queues,
     )
 
 
@@ -46,7 +56,11 @@ def summarize(database: bool, redis: bool, queue_length: int | None, workers: in
 )
 def health(response: Response, probe: Annotated[HealthProbe, Depends(get_health_probe)]) -> Health:
     report = summarize(
-        probe.database(), probe.redis(), probe.queue_length(), probe.active_workers()
+        probe.database(),
+        probe.redis(),
+        probe.queue_length(CRAWL_QUEUE),
+        probe.active_workers(),
+        {queue: probe.queue_length(queue) for queue in MODEL_QUEUES},
     )
     if report.status == "down":
         response.status_code = 503

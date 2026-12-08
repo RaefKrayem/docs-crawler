@@ -26,7 +26,7 @@ BROKER_ERRORS = (OSError, AMQPError, KombuError)
 class HealthProbe(Protocol):
     def database(self) -> bool: ...
     def redis(self) -> bool: ...
-    def queue_length(self) -> int | None: ...  # None: RabbitMQ is unreachable
+    def queue_length(self, queue: str) -> int | None: ...  # None: RabbitMQ is unreachable
     def active_workers(self) -> int: ...
 
 
@@ -54,14 +54,14 @@ class LiveProbe:
         except RedisError:
             return False
 
-    def queue_length(self) -> int | None:
-        """Jobs waiting in the crawl queue (a passive declare only reads its count)."""
+    def queue_length(self, queue: str) -> int | None:
+        """Jobs waiting in `queue` (a passive declare only reads its count)."""
         try:
             with Connection(self._broker_url, connect_timeout=TIMEOUT_SECONDS) as connection:
-                queue = Queue(CRAWL_QUEUE, channel=connection.default_channel)
+                declared_queue = Queue(queue, channel=connection.default_channel)
                 # kombu-stubs says str | None, but with RabbitMQ (py-amqp) this is the
                 # server's answer: (queue name, waiting messages, consumers).
-                declared = cast(tuple[str, int, int], queue.queue_declare(passive=True))
+                declared = cast(tuple[str, int, int], declared_queue.queue_declare(passive=True))
                 _, messages, _ = declared
         except NotFound:
             return 0  # no worker has declared the queue yet, so nothing waits in it
