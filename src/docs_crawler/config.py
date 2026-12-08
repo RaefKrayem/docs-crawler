@@ -6,7 +6,7 @@ what a developer's `.env` says. See `.env.example` for every setting.
 
 from functools import lru_cache
 
-from pydantic import Field, ValidationError, field_validator
+from pydantic import Field, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # The only driver installed is psycopg 3. A plain "postgresql://" URL makes SQLAlchemy load
@@ -18,6 +18,8 @@ HTTP_URL_PREFIXES = ("http://", "https://")
 BROWSER_URL_PREFIXES = ("ws://", "wss://")  # Playwright's run-server
 # Sites must be able to reach whoever runs the crawler (R13): an e-mail or a web page.
 CONTACT_MARKERS = ("mailto:", "http://", "https://")
+# Qwen's OpenAI-compatible API in Alibaba Cloud's international (Singapore) region.
+QWEN_INTERNATIONAL_URL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
 
 
 class SettingsError(RuntimeError):
@@ -48,6 +50,24 @@ class Settings(BaseSettings):
     # The shared browser for sites that need JavaScript (DevDocs). Without it, those
     # sites cannot be crawled; every other site works.
     browser_url: str | None = None
+    # Phase 2 models. Without a key everything starts, and only a model call fails, with
+    # a message naming the missing setting. SecretStr keeps the key out of logs and reprs.
+    qwen_api_key: SecretStr | None = None
+    qwen_base_url: str = QWEN_INTERNATIONAL_URL
+    llm_answer_model: str = Field(default="qwen3.8-flash", min_length=1)
+    llm_extract_model: str = Field(default="qwen3.8-flash", min_length=1)
+    embed_model: str = Field(default="text-embedding-v4", min_length=1)
+
+    @field_validator("qwen_api_key")
+    @classmethod
+    def _empty_key_is_no_key(cls, value: SecretStr | None) -> SecretStr | None:
+        # Compose passes QWEN_API_KEY="" when .env has none; treat it as not set.
+        return value if value is not None and value.get_secret_value().strip() else None
+
+    @field_validator("qwen_base_url")
+    @classmethod
+    def _is_http_url(cls, value: str) -> str:
+        return _require_prefix(value, HTTP_URL_PREFIXES).rstrip("/")
 
     @field_validator("database_url")
     @classmethod

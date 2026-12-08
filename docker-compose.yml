@@ -21,6 +21,15 @@ x-app: &app
     CRAWLER_MAX_ATTEMPTS: ${CRAWLER_MAX_ATTEMPTS:-4}
     BROWSER_URL: ws://browser:3000/
 
+# Phase 2 model settings, only for the services that call the models (api, model-worker).
+# Without QWEN_API_KEY everything starts; only a model call fails, naming the setting.
+x-model-environment: &model-environment
+  QWEN_API_KEY: ${QWEN_API_KEY:-}
+  QWEN_BASE_URL: ${QWEN_BASE_URL:-https://dashscope-intl.aliyuncs.com/compatible-mode/v1}
+  LLM_ANSWER_MODEL: ${LLM_ANSWER_MODEL:-qwen3.8-flash}
+  LLM_EXTRACT_MODEL: ${LLM_EXTRACT_MODEL:-qwen3.8-flash}
+  EMBED_MODEL: ${EMBED_MODEL:-text-embedding-v4}
+
 services:
   postgres:
     image: pgvector/pgvector:0.8.7-pg17
@@ -113,7 +122,7 @@ services:
     command: ["uvicorn", "docs_crawler.api.app:create_app", "--factory",
               "--host", "0.0.0.0", "--port", "8000"]
     environment:
-      <<: *app-environment
+      <<: [*app-environment, *model-environment]
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
       ADMIN_USERNAME: ${ADMIN_USERNAME:?set ADMIN_USERNAME in .env}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}
@@ -208,6 +217,27 @@ services:
     <<: *app
     command: ["celery", "-A", "docs_crawler.worker.app", "worker", "--loglevel=INFO",
               "--concurrency=${WORKER_CONCURRENCY:-1}"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # Phase 2 model jobs (indexing, extraction, answers): the same image as the crawl
+  # workers, but reading only the model queues, so a slow model call never holds up a
+  # crawl. Stateless like them: `--scale model-worker=N` runs N.
+  model-worker:
+    <<: *app
+    command: ["celery", "-A", "docs_crawler.worker.app", "worker", "--loglevel=INFO",
+              "--queues=index,extract,ask",
+              "--concurrency=${MODEL_WORKER_CONCURRENCY:-1}"]
+    environment:
+      <<: [*app-environment, *model-environment]
     depends_on:
       postgres:
         condition: service_healthy

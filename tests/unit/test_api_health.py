@@ -23,6 +23,7 @@ class FakeProbe:
     cache: bool = True
     queue: int | None = 3
     workers: int = 2
+    model_jobs: int = 5  # waiting in each model queue
 
     def database(self) -> bool:
         return self.db
@@ -30,8 +31,10 @@ class FakeProbe:
     def redis(self) -> bool:
         return self.cache
 
-    def queue_length(self) -> int | None:
-        return self.queue
+    def queue_length(self, queue: str) -> int | None:
+        if self.queue is None:  # RabbitMQ down: no queue can be read
+            return None
+        return self.queue if queue == "celery" else self.model_jobs
 
     def active_workers(self) -> int:
         return self.workers
@@ -54,6 +57,7 @@ def test_everything_up_is_ok_with_the_numbers() -> None:
             "rabbitmq": True,
             "queue_length": 3,
             "active_workers": 2,
+            "model_queues": {"index": 5, "extract": 5, "ask": 5},
         },
     )
 
@@ -74,11 +78,17 @@ def test_a_service_down_is_503(probe: FakeProbe) -> None:
 
 
 def test_rabbitmq_is_up_exactly_when_the_queue_could_be_read() -> None:
-    assert summarize(True, True, 0, 1).rabbitmq is True
-    assert summarize(True, True, None, 1).rabbitmq is False
+    assert summarize(True, True, 0, 1, {}).rabbitmq is True
+    assert summarize(True, True, None, 1, {}).rabbitmq is False
 
 
 def test_health_needs_no_login_and_the_docs_list_it() -> None:
     spec = TestClient(create_app(SETTINGS)).get("/api/openapi.json").json()
     assert "/api/health" in spec["paths"]
     assert "/api/auth/login" in spec["paths"]
+
+
+def test_waiting_model_jobs_never_change_the_status() -> None:
+    status, body = get(FakeProbe(model_jobs=10_000))
+    assert (status, body["status"]) == (200, "ok")
+    assert body["model_queues"] == {"index": 10_000, "extract": 10_000, "ask": 10_000}
