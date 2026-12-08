@@ -18,6 +18,9 @@ from docs_crawler.config import SettingsError, get_settings
 logging.getLogger("httpx2").setLevel(logging.WARNING)
 
 app = Celery("docs_crawler", include=["docs_crawler.worker.tasks"])
+# Phase 2 model jobs wait in their own queues, which only the model-worker service reads,
+# so slow model calls never hold up crawl jobs (those stay in Celery's default queue).
+MODEL_QUEUES = ("index", "extract", "ask")
 app.conf.update(
     # Ack after the job, not before: a job whose worker dies goes back to the queue.
     task_acks_late=True,

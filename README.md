@@ -25,6 +25,15 @@ Models (Qwen on Alibaba Cloud Model Studio, through its OpenAI-compatible API):
 - **Chat** (answers and graph extraction): `qwen3.8-flash`, with thinking turned off.
 - **Embeddings**: `text-embedding-v4`, 768 dimensions, stored with pgvector.
 
+Setup: put `QWEN_API_KEY` in `.env` (see `.env.example`). Without it everything starts and
+only model calls fail, with a message naming the setting. Every model call goes through
+`src/docs_crawler/llm/` and is stored with its tokens and cost in `model_calls`.
+
+Model jobs run on their own `model-worker` service, which reads only the `index`,
+`extract` and `ask` queues, so slow model calls never hold up crawl jobs. It scales like
+the crawl workers (`docker compose up -d --scale model-worker=2`), and `GET /api/health`
+shows the jobs waiting in each queue (`model_queues`).
+
 ## Prerequisites
 
 - Git
