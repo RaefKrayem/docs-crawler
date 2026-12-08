@@ -14,13 +14,23 @@ VALID = {
     "CRAWLER_USER_AGENT": UA,
     "TESTSITE_URL": "http://127.0.0.1:8080",
 }
+OPTIONAL = [
+    "TESTSITE_REQUESTS_PER_SECOND",
+    "CRAWLER_MAX_ATTEMPTS",
+    "BROWSER_URL",
+    "QWEN_API_KEY",
+    "QWEN_BASE_URL",
+    "LLM_ANSWER_MODEL",
+    "LLM_EXTRACT_MODEL",
+    "EMBED_MODEL",
+]
 
 
 @pytest.fixture(autouse=True)
 def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
     """Run each test in an empty folder with no settings, so the real .env is never read."""
     monkeypatch.chdir(tmp_path)
-    for name in [*VALID, "TESTSITE_REQUESTS_PER_SECOND", "CRAWLER_MAX_ATTEMPTS", "BROWSER_URL"]:
+    for name in [*VALID, *OPTIONAL]:
         monkeypatch.delenv(name, raising=False)
     get_settings.cache_clear()
     yield
@@ -158,4 +168,44 @@ def test_the_browser_is_optional_and_must_be_a_websocket_url(
     get_settings.cache_clear()
     monkeypatch.setenv("BROWSER_URL", "http://browser:3000/")
     with pytest.raises(SettingsError, match="BROWSER_URL"):
+        get_settings()
+
+
+@pytest.mark.usefixtures("valid_env")
+def test_the_model_settings_default_to_qwen_without_a_key() -> None:
+    settings = get_settings()
+    assert settings.qwen_api_key is None
+    assert settings.qwen_base_url == "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+    assert (settings.llm_answer_model, settings.llm_extract_model, settings.embed_model) == (
+        "qwen3.8-flash",
+        "qwen3.8-flash",
+        "text-embedding-v4",
+    )
+
+
+@pytest.mark.usefixtures("valid_env")
+@pytest.mark.parametrize("value", ["", "   "])
+def test_an_empty_qwen_key_counts_as_no_key(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("QWEN_API_KEY", value)  # what compose passes when .env has none
+    assert get_settings().qwen_api_key is None
+
+
+@pytest.mark.usefixtures("valid_env")
+def test_the_qwen_key_is_kept_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QWEN_API_KEY", "sk-real-secret")
+    settings = get_settings()
+    assert settings.qwen_api_key is not None
+    assert settings.qwen_api_key.get_secret_value() == "sk-real-secret"
+    assert "sk-real-secret" not in repr(settings)
+
+
+@pytest.mark.usefixtures("valid_env")
+def test_the_qwen_url_must_be_http_and_loses_its_trailing_slash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("QWEN_BASE_URL", "https://qwen.example/v1/")
+    assert get_settings().qwen_base_url == "https://qwen.example/v1"
+    get_settings.cache_clear()
+    monkeypatch.setenv("QWEN_BASE_URL", "ftp://qwen.example/v1")
+    with pytest.raises(SettingsError, match="QWEN_BASE_URL"):
         get_settings()
