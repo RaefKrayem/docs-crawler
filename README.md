@@ -7,6 +7,24 @@ tolerance, the scaling benchmark and compliance: [`docs/report.pdf`](docs/report
 
 **Status:** in progress
 
+## Phase 2: Track 1 (GraphRAG)
+
+Declared on 2026-12-08. Phase 2 answers questions about the crawled docs, with citations to
+the source pages, in two modes:
+
+- **RAG**: hybrid search over chunks of the pages (keyword search + vector search, merged
+  with reciprocal rank fusion), then an answer that cites the chunks it used.
+- **GraphRAG**: a knowledge graph of the docs in plain PostgreSQL tables (modules, classes,
+  functions, versions, concepts and how they relate), walked 2–3 hops with `WITH RECURSIVE`,
+  then a cited answer plus the part of the graph it used.
+
+The graph's node and edge types are defined in [`graph/ontology.md`](graph/ontology.md).
+
+Models (Qwen on Alibaba Cloud Model Studio, through its OpenAI-compatible API):
+
+- **Chat** (answers and graph extraction): `qwen3.8-flash`, with thinking turned off.
+- **Embeddings**: `text-embedding-v4`, 768 dimensions, stored with pgvector.
+
 ## Prerequisites
 
 - Git
