@@ -29,6 +29,8 @@ Setup: put `QWEN_API_KEY` in `.env` (see `.env.example`). Without it everything 
 only model calls fail, with a message naming the setting. Every model call goes through
 `src/docs_crawler/llm/` and is stored with its tokens and cost in `model_calls`. All model calls,
 from every worker, share one Redis rate limit (`MODEL_REQUESTS_PER_MINUTE`, default 60).
+A model job that keeps failing becomes a dead letter like a crawl job, and an admin can
+send it back from the same list.
 
 Model jobs run on their own `model-worker` service, which reads only the `index`,
 `extract` and `ask` queues, so slow model calls never hold up crawl jobs. It scales like

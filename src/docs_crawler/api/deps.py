@@ -16,6 +16,7 @@ from docs_crawler.api.security import TokenError, read_access_token
 from docs_crawler.api.settings import ApiSettings
 from docs_crawler.crawler.pipeline import PipelineDeps
 from docs_crawler.db.models import Role, User
+from docs_crawler.llm.jobs import ModelJobDeps
 
 ACCESS_COOKIE = "access_token"
 REFRESH_COOKIE = "refresh_token"
@@ -50,7 +51,16 @@ def get_pipeline_deps(request: Request) -> PipelineDeps:
 SettingsDep = Annotated[ApiSettings, Depends(get_api_settings)]
 SessionDep = Annotated[Session, Depends(get_session)]
 RedisDep = Annotated[Redis, Depends(get_redis)]
+
+
+def get_model_job_deps(request: Request) -> ModelJobDeps:
+    """What the API needs to send model jobs (dead letters) back to their queues."""
+    deps: ModelJobDeps = request.app.state.model_job_deps
+    return deps
+
+
 PipelineDep = Annotated[PipelineDeps, Depends(get_pipeline_deps)]
+ModelJobDep = Annotated[ModelJobDeps, Depends(get_model_job_deps)]
 
 
 def current_user(request: Request, session: SessionDep, settings: SettingsDep) -> User:
