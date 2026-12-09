@@ -7,11 +7,13 @@ only after the job ends, so RabbitMQ gives an unfinished job to another worker.
 """
 
 import logging
+from typing import Final
 
 from celery import Celery
 from celery.signals import celeryd_init
 
 from docs_crawler.config import SettingsError, get_settings
+from docs_crawler.db.models import MODEL_JOB_KINDS
 
 # httpx2 logs every request at INFO; the pipeline already logs one line per page with its
 # status, so the worker log stays one line per page.
@@ -20,7 +22,7 @@ logging.getLogger("httpx2").setLevel(logging.WARNING)
 app = Celery("docs_crawler", include=["docs_crawler.worker.tasks"])
 # Phase 2 model jobs wait in their own queues, which only the model-worker service reads,
 # so slow model calls never hold up crawl jobs (those stay in Celery's default queue).
-MODEL_QUEUES = ("index", "extract", "ask")
+MODEL_QUEUES: Final = MODEL_JOB_KINDS
 app.conf.update(
     # Ack after the job, not before: a job whose worker dies goes back to the queue.
     task_acks_late=True,

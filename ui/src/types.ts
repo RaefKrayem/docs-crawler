@@ -48,10 +48,14 @@ export interface CrawlDetail extends CrawlSummary {
   dead_letters: number;
 }
 
+export type DeadLetterKind = "crawl" | "index" | "extract" | "ask";
+
 export interface DeadLetter {
   id: number;
-  crawl_id: number;
-  url: string;
+  kind: DeadLetterKind;
+  crawl_id: number | null;
+  url: string | null;
+  job_key: string | null;
   last_error: string;
   attempts: number;
   created_at: string;
