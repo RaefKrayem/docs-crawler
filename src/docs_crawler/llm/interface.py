@@ -31,6 +31,8 @@ class ModelCallRecord:
 
 # Where each paid call is written; the database in production, a list in tests.
 CallRecorder = Callable[[ModelCallRecord], None]
+# Called before every model API call; waits for, or refuses, the shared rate limit.
+Throttle = Callable[[], None]
 
 
 class ChatModel(Protocol):

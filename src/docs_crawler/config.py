@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     llm_answer_model: str = Field(default="qwen3.8-flash", min_length=1)
     llm_extract_model: str = Field(default="qwen3.8-flash", min_length=1)
     embed_model: str = Field(default="text-embedding-v4", min_length=1)
+    # All model calls together, from every worker and the API (one shared Redis bucket).
+    # Keep it under the provider's limit for the account.
+    model_requests_per_minute: int = Field(default=60, ge=1)
 
     @field_validator("qwen_api_key")
     @classmethod

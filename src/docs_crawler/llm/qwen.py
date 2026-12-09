@@ -24,7 +24,7 @@ from docs_crawler.llm.errors import (
     ModelOutputRejectedError,
     from_api_error,
 )
-from docs_crawler.llm.interface import AnswerT, CallRecorder, ModelCallRecord
+from docs_crawler.llm.interface import AnswerT, CallRecorder, ModelCallRecord, Throttle
 
 logger = logging.getLogger(__name__)
 
@@ -60,15 +60,19 @@ def make_client(
 class QwenChatModel:
     """Structured answers: the reply must match a Pydantic model's JSON schema."""
 
-    def __init__(self, client: OpenAI, model: str, record: CallRecorder) -> None:
+    def __init__(
+        self, client: OpenAI, model: str, record: CallRecorder, *, throttle: Throttle
+    ) -> None:
         self.model = model
         self._prices = prices_for(model)  # fail now, not after paid calls
         self._client = client
         self._record = record
+        self._throttle = throttle
 
     def structured(
         self, purpose: ModelPurpose, system: str, user: str, schema: type[AnswerT]
     ) -> AnswerT:
+        self._throttle()
         started = time.monotonic()
         try:
             response = self._client.chat.completions.create(
@@ -126,13 +130,20 @@ class QwenEmbedder:
     """Length-1 vectors of `dimensions` numbers, so cosine distance is a simple product."""
 
     def __init__(
-        self, client: OpenAI, model: str, record: CallRecorder, dimensions: int = EMBED_DIM
+        self,
+        client: OpenAI,
+        model: str,
+        record: CallRecorder,
+        *,
+        throttle: Throttle,
+        dimensions: int = EMBED_DIM,
     ) -> None:
         self.model = model
         self.dimensions = dimensions
         self._prices = prices_for(model)
         self._client = client
         self._record = record
+        self._throttle = throttle
 
     def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
         return [
@@ -145,6 +156,7 @@ class QwenEmbedder:
         return next(self._embed("embed_query", [text]))
 
     def _embed(self, purpose: ModelPurpose, texts: list[str]) -> Iterator[list[float]]:
+        self._throttle()
         started = time.monotonic()
         try:
             response = self._client.embeddings.create(

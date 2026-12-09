@@ -29,6 +29,7 @@ x-model-environment: &model-environment
   LLM_ANSWER_MODEL: ${LLM_ANSWER_MODEL:-qwen3.8-flash}
   LLM_EXTRACT_MODEL: ${LLM_EXTRACT_MODEL:-qwen3.8-flash}
   EMBED_MODEL: ${EMBED_MODEL:-text-embedding-v4}
+  MODEL_REQUESTS_PER_MINUTE: ${MODEL_REQUESTS_PER_MINUTE:-60}
 
 services:
   postgres:

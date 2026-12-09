@@ -23,6 +23,7 @@ OPTIONAL = [
     "LLM_ANSWER_MODEL",
     "LLM_EXTRACT_MODEL",
     "EMBED_MODEL",
+    "MODEL_REQUESTS_PER_MINUTE",
 ]
 
 
@@ -181,6 +182,7 @@ def test_the_model_settings_default_to_qwen_without_a_key() -> None:
         "qwen3.8-flash",
         "text-embedding-v4",
     )
+    assert settings.model_requests_per_minute == 60
 
 
 @pytest.mark.usefixtures("valid_env")

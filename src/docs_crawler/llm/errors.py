@@ -43,6 +43,21 @@ class ModelOutputRejectedError(ModelCallError):
         super().__init__(message, outcome=Outcome.FAIL)
 
 
+class ModelRateLimitedError(ModelCallError):
+    """The shared model rate limit has no token for a while: run the job again later.
+
+    Not a failed attempt: nothing was sent, so the job keeps its attempt count.
+    """
+
+    def __init__(self, wait_seconds: float) -> None:
+        super().__init__(
+            f"model rate limit: next call allowed in {wait_seconds:.1f} s",
+            outcome=Outcome.RETRY,
+            retry_after=wait_seconds,
+        )
+        self.wait_seconds = wait_seconds
+
+
 def from_api_error(error: APIError) -> ModelCallError:
     """Classify an error from the `openai` library like a failed fetch."""
     if isinstance(error, APIStatusError):
