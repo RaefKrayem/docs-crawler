@@ -27,7 +27,8 @@ Models (Qwen on Alibaba Cloud Model Studio, through its OpenAI-compatible API):
 
 Setup: put `QWEN_API_KEY` in `.env` (see `.env.example`). Without it everything starts and
 only model calls fail, with a message naming the setting. Every model call goes through
-`src/docs_crawler/llm/` and is stored with its tokens and cost in `model_calls`.
+`src/docs_crawler/llm/` and is stored with its tokens and cost in `model_calls`. All model calls,
+from every worker, share one Redis rate limit (`MODEL_REQUESTS_PER_MINUTE`, default 60).
 
 Model jobs run on their own `model-worker` service, which reads only the `index`,
 `extract` and `ask` queues, so slow model calls never hold up crawl jobs. It scales like

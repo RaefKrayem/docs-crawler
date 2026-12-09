@@ -16,8 +16,9 @@ from docs_crawler.llm.errors import (
     ModelCallError,
     ModelNotConfiguredError,
     ModelOutputRejectedError,
+    ModelRateLimitedError,
 )
-from docs_crawler.llm.interface import ModelCallRecord
+from docs_crawler.llm.interface import ModelCallRecord, Throttle
 from docs_crawler.llm.qwen import QwenChatModel, QwenEmbedder, make_client
 
 BASE_URL = "https://qwen.test/v1"
@@ -71,14 +72,29 @@ USAGE = {
 GOOD = '{"function": "json.loads", "exception": "json.JSONDecodeError"}'
 
 
-def chat(handler: Handler) -> tuple[QwenChatModel, list[ModelCallRecord]]:
-    calls: list[ModelCallRecord] = []
-    return QwenChatModel(client_for(handler), "qwen3.8-flash", calls.append), calls
+def no_limit() -> None:
+    """A throttle that always has a token."""
 
 
-def embedder(handler: Handler, dimensions: int = 4) -> tuple[QwenEmbedder, list[ModelCallRecord]]:
+def chat(
+    handler: Handler, throttle: Throttle = no_limit
+) -> tuple[QwenChatModel, list[ModelCallRecord]]:
     calls: list[ModelCallRecord] = []
-    model = QwenEmbedder(client_for(handler), "text-embedding-v4", calls.append, dimensions)
+    model = QwenChatModel(client_for(handler), "qwen3.8-flash", calls.append, throttle=throttle)
+    return model, calls
+
+
+def embedder(
+    handler: Handler, dimensions: int = 4, throttle: Throttle = no_limit
+) -> tuple[QwenEmbedder, list[ModelCallRecord]]:
+    calls: list[ModelCallRecord] = []
+    model = QwenEmbedder(
+        client_for(handler),
+        "text-embedding-v4",
+        calls.append,
+        throttle=throttle,
+        dimensions=dimensions,
+    )
     return model, calls
 
 
@@ -93,7 +109,9 @@ def test_no_key_fails_at_once_naming_the_setting() -> None:
 
 def test_a_model_without_a_price_is_refused_before_any_call() -> None:
     with pytest.raises(ValueError, match="no price for model 'qwen-max'"):
-        QwenChatModel(client_for(lambda _: chat_reply(GOOD)), "qwen-max", lambda _: None)
+        QwenChatModel(
+            client_for(lambda _: chat_reply(GOOD)), "qwen-max", lambda _: None, throttle=no_limit
+        )
 
 
 # --- structured answers ---
@@ -290,3 +308,37 @@ def test_a_missing_vector_is_rejected() -> None:
     model, _ = embedder(handler)
     with pytest.raises(ModelOutputRejectedError, match="asked for 2 embeddings"):
         model.embed_documents(["a", "b"])
+
+
+# --- the shared rate limit ---
+
+
+def test_every_call_first_waits_for_the_rate_limit() -> None:
+    order: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        order.append("call")
+        if request.url.path.endswith("/embeddings"):
+            return embedding_reply(request)
+        return chat_reply(GOOD, usage=USAGE)
+
+    def throttle() -> None:
+        order.append("token")
+
+    chat(handler, throttle)[0].structured("answer", "s", "u", Raise)
+    embedder(handler, throttle=throttle)[0].embed_documents([f"t{i}" for i in range(12)])
+
+    assert order == ["token", "call"] * 3  # one chat call, two embedding batches
+
+
+def test_a_call_the_rate_limit_holds_back_is_never_sent() -> None:
+    def far_off() -> None:
+        raise ModelRateLimitedError(30.0)
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError("no request may be sent")
+
+    model, calls = chat(handler, far_off)
+    with pytest.raises(ModelRateLimitedError) as error:
+        model.structured("answer", "s", "u", Raise)
+    assert (error.value.outcome, error.value.retry_after, calls) == (Outcome.RETRY, 30.0, [])
