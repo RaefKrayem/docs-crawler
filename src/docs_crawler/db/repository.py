@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sqlalchemy import func, or_, select, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.postgresql import Insert, insert
 from sqlalchemy.orm import Session
 
 from docs_crawler.crawler.fetch import FetchResult
@@ -25,6 +25,7 @@ from docs_crawler.db.models import (
     EventType,
     Fetch,
     Link,
+    ModelJobKind,
     Page,
     RejectedDocument,
 )
@@ -294,9 +295,35 @@ def save_dead_letter(
     statement = insert(DeadLetter).values(
         crawl_id=crawl_id, url=url, last_error=error, attempts=attempts, payload=dict(payload)
     )
+    return _store_dead_letter(session, statement, ["crawl_id", "url"])
+
+
+def save_model_dead_letter(
+    session: Session,
+    *,
+    kind: ModelJobKind,
+    job_key: str,
+    url: str | None,
+    error: str,
+    attempts: int,
+    payload: Mapping[str, object],
+) -> bool:
+    """Store a model job that gave up; the same rules as `save_dead_letter`, per job key."""
+    statement = insert(DeadLetter).values(
+        kind=kind,
+        job_key=job_key,
+        url=url,
+        last_error=error,
+        attempts=attempts,
+        payload=dict(payload),
+    )
+    return _store_dead_letter(session, statement, ["kind", "job_key"])
+
+
+def _store_dead_letter(session: Session, statement: Insert, conflict: list[str]) -> bool:
     stored = session.execute(
         statement.on_conflict_do_update(
-            index_elements=[DeadLetter.crawl_id, DeadLetter.url],
+            index_elements=conflict,
             set_={
                 "last_error": statement.excluded.last_error,
                 "attempts": DeadLetter.attempts + statement.excluded.attempts,

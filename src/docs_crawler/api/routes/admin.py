@@ -1,4 +1,7 @@
-"""What only an admin may do: start crawls, and look at and retry dead letters."""
+"""What only an admin may do: start crawls, and look at and retry dead letters.
+
+Dead letters hold crawl jobs (a crawl and URL) and Phase 2 model jobs (a job key).
+"""
 
 from datetime import datetime
 from typing import Annotated
@@ -17,7 +20,7 @@ from docs_crawler.crawler.pipeline import (
     retry_dead_letter,
     start_crawl,
 )
-from docs_crawler.db.models import Crawl, CrawlMode, DeadLetter
+from docs_crawler.db.models import Crawl, CrawlMode, DeadLetter, DeadLetterKind
 from docs_crawler.db.repository import CrawlAlreadyStartedError
 from docs_crawler.processing.clean import Site
 
@@ -36,8 +39,10 @@ class NewCrawl(BaseModel):
 
 class DeadLetterOut(BaseModel):
     id: int
-    crawl_id: int
-    url: str
+    kind: DeadLetterKind
+    crawl_id: int | None  # crawl jobs only
+    url: str | None  # always for crawl jobs; the page a model job is about, if any
+    job_key: str | None  # model jobs only, e.g. "document:<id>"
     last_error: str
     attempts: int
     created_at: datetime
@@ -107,7 +112,7 @@ def create_crawl(
 @router.get(
     "/dlq",
     tags=["dead letters"],
-    summary="URLs that kept failing",
+    summary="Jobs that kept failing",
     description=f"{ADMIN_ONLY} Newest first; filter by crawl, or by whether they were sent back.",
 )
 def list_dead_letters(

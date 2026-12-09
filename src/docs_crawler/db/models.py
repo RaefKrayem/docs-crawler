@@ -33,6 +33,9 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from docs_crawler.processing.clean import Site
 
 CrawlMode = Literal["full", "incremental"]
+# Phase 2 model jobs; each kind has its own queue, read only by the model-worker service.
+ModelJobKind = Literal["index", "extract", "ask"]
+DeadLetterKind = Literal["crawl", "index", "extract", "ask"]
 EventType = Literal["created", "changed"]
 Role = Literal["admin", "viewer"]
 # The two chunking settings Phase 2 compares (task E4).
@@ -46,6 +49,8 @@ CRAWL_STATUSES: Final = ("pending", "running", "finished", "failed")
 EVENT_TYPES: Final = get_args(EventType)
 ROLES: Final = get_args(Role)
 CHUNKERS: Final = get_args(Chunker)
+MODEL_JOB_KINDS: Final = get_args(ModelJobKind)
+DEAD_LETTER_KINDS: Final = get_args(DeadLetterKind)
 MODEL_PURPOSES: Final = get_args(ModelPurpose)
 # Fixed by the column type: another size needs a migration and a full re-embedding.
 EMBED_DIM: Final = 768
@@ -224,17 +229,32 @@ class RejectedDocument(Base):
 
 
 class DeadLetter(Base):
-    """A job that failed every attempt; an admin can send it back to the queue."""
+    """A job that failed every attempt; an admin can send it back to the queue.
+
+    A crawl job is known by its crawl and URL. A model job (index, extract, ask) belongs
+    to no crawl: it is known by `job_key` (for example "document:<id>"), and `url` is the
+    page it is about, when there is one.
+    """
 
     __tablename__ = "dead_letters"
     __table_args__ = (
         UniqueConstraint("crawl_id", "url"),
+        # One dead letter per model job. Crawl rows have no job_key, and NULLs never clash.
+        UniqueConstraint("kind", "job_key"),
         CheckConstraint("attempts >= 1", name="attempts_positive"),
+        CheckConstraint(one_of("kind", DEAD_LETTER_KINDS), name="kind"),
+        CheckConstraint(
+            "CASE WHEN kind = 'crawl' THEN crawl_id IS NOT NULL AND url IS NOT NULL "
+            "AND job_key IS NULL ELSE crawl_id IS NULL AND job_key IS NOT NULL END",
+            name="job_identity",
+        ),
     )
 
     id: Mapped[int] = bigint_id()
-    crawl_id: Mapped[int] = mapped_column(ForeignKey("crawls.id"))
-    url: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(Text, server_default="crawl")
+    crawl_id: Mapped[int | None] = mapped_column(ForeignKey("crawls.id"))
+    url: Mapped[str | None] = mapped_column(Text)
+    job_key: Mapped[str | None] = mapped_column(Text)
     last_error: Mapped[str] = mapped_column(Text)
     attempts: Mapped[int]
     payload: Mapped[dict[str, object]] = mapped_column(JSONB)  # the task arguments to re-send

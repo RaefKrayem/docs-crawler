@@ -245,6 +245,8 @@ def retry_dead_letter(deps: PipelineDeps, dead_letter_id: int) -> CrawlJob:
         letter = get_dead_letter_for_update(session, dead_letter_id)
         if letter is None:
             raise DeadLetterNotFoundError(f"there is no dead letter {dead_letter_id}")
+        if letter.kind != "crawl" or letter.crawl_id is None:
+            raise DeadLetterRetryError(f"dead letter {dead_letter_id} is a {letter.kind} job")
         if letter.retried_at is not None:
             raise DeadLetterAlreadyRetriedError(
                 f"dead letter {dead_letter_id} was already sent back at {letter.retried_at}"

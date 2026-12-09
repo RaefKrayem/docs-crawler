@@ -7,7 +7,7 @@ import type { DeadLetter, Retried } from "../types";
 
 const DEAD_LETTERS = ["dead-letters"];
 
-/** Admin only: URLs that kept failing, each with a button to send it back to the workers. */
+/** Admin only: jobs that kept failing, each with a button to send it back to the workers. */
 export function DeadLetters() {
   const queryClient = useQueryClient();
   const letters = useQuery({
@@ -35,14 +35,14 @@ export function DeadLetters() {
         </p>
       )}
       {letters.isError && <p className="empty error">{letters.error.message}</p>}
-      {letters.data?.length === 0 && <p className="empty muted">No dead letters: every URL worked in the end.</p>}
+      {letters.data?.length === 0 && <p className="empty muted">No dead letters: every job worked in the end.</p>}
       {letters.data && letters.data.length > 0 && (
         <div className="scroll-x">
           <table className="data dead-letters">
             <thead>
               <tr>
-                <th>URL</th>
-                <th>Crawl</th>
+                <th>URL or job</th>
+                <th>Job</th>
                 <th>Last error</th>
                 <th>Tries</th>
                 <th>Failed at</th>
@@ -54,8 +54,8 @@ export function DeadLetters() {
             <tbody>
               {letters.data.map((letter) => (
                 <tr key={letter.id}>
-                  <td className="url">{withoutScheme(letter.url)}</td>
-                  <td>#{letter.crawl_id}</td>
+                  <td className="url">{letter.url ? withoutScheme(letter.url) : letter.job_key}</td>
+                  <td>{letter.crawl_id === null ? letter.kind : `crawl #${letter.crawl_id}`}</td>
                   <td className="error-text">{letter.last_error}</td>
                   <td>{letter.attempts}</td>
                   <td className="muted" title={formatTime(letter.created_at)}>
