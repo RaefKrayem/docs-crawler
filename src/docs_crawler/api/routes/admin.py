@@ -10,7 +10,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from docs_crawler.api.deps import AdminDep, PipelineDep, SessionDep
+from docs_crawler.api.deps import AdminDep, ModelJobDep, PipelineDep, SessionDep
 from docs_crawler.api.routes.crawls import CrawlSummary
 from docs_crawler.crawler.pipeline import (
     BrowserNotConfiguredError,
@@ -22,6 +22,7 @@ from docs_crawler.crawler.pipeline import (
 )
 from docs_crawler.db.models import Crawl, CrawlMode, DeadLetter, DeadLetterKind
 from docs_crawler.db.repository import CrawlAlreadyStartedError
+from docs_crawler.llm.jobs import retry_model_dead_letter
 from docs_crawler.processing.clean import Site
 
 router = APIRouter()
@@ -51,8 +52,9 @@ class DeadLetterOut(BaseModel):
 
 class Retried(BaseModel):
     dead_letter_id: int
-    crawl_id: int
-    url: str
+    kind: DeadLetterKind
+    crawl_id: int | None
+    url: str | None
 
 
 @router.post(
@@ -138,15 +140,32 @@ def list_dead_letters(
     "/dlq/{dead_letter_id}/retry",
     status_code=202,
     tags=["dead letters"],
-    summary="Send a dead letter's URL back for a fresh set of attempts",
-    description=f"{ADMIN_ONLY} Its crawl runs again until the job ends. 409 if it was "
+    summary="Send a dead letter's job back for a fresh set of attempts",
+    description=f"{ADMIN_ONLY} A crawl job goes back to the crawl workers, and its crawl "
+    "runs again until the job ends; a model job goes back to its own queue. 409 if it was "
     "already sent back and has not ended yet.",
 )
-def retry(dead_letter_id: int, deps: PipelineDep, admin: AdminDep) -> Retried:
+def retry(
+    dead_letter_id: int,
+    session: SessionDep,
+    deps: PipelineDep,
+    model_deps: ModelJobDep,
+    admin: AdminDep,
+) -> Retried:
+    letter = session.get(DeadLetter, dead_letter_id)
+    if letter is None:
+        raise HTTPException(404, f"there is no dead letter {dead_letter_id}")
     try:
-        job = retry_dead_letter(deps, dead_letter_id)
+        if letter.kind == "crawl":
+            job = retry_dead_letter(deps, dead_letter_id)
+            return Retried(
+                dead_letter_id=dead_letter_id, kind="crawl", crawl_id=job.crawl_id, url=job.url
+            )
+        model_job = retry_model_dead_letter(model_deps, dead_letter_id)
     except DeadLetterNotFoundError as error:
         raise HTTPException(404, str(error)) from error
     except DeadLetterAlreadyRetriedError as error:
         raise HTTPException(409, str(error)) from error
-    return Retried(dead_letter_id=dead_letter_id, crawl_id=job.crawl_id, url=job.url)
+    return Retried(
+        dead_letter_id=dead_letter_id, kind=model_job.kind, crawl_id=None, url=model_job.url
+    )

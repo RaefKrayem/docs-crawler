@@ -16,7 +16,9 @@ from docs_crawler.api.routes import admin, auth, crawls, documents, health, sear
 from docs_crawler.api.settings import ApiSettings, get_api_settings
 from docs_crawler.config import get_settings
 from docs_crawler.db.session import create_db_engine, create_session_factory
+from docs_crawler.llm.jobs import ModelJobDeps
 from docs_crawler.worker.app import use_broker_from_settings
+from docs_crawler.worker.model_tasks import send_model_job
 from docs_crawler.worker.tasks import worker_deps
 
 API_PREFIX = "/api"
@@ -42,6 +44,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.redis = redis
     app.state.health_probe = LiveProbe(session_factory, redis, settings.broker_url)
     app.state.pipeline_deps = worker_deps()  # what a worker uses to queue jobs
+    app.state.model_job_deps = ModelJobDeps(session_factory, send_model_job)
     with session_factory.begin() as session:
         auth.seed_users(session, app.state.api_settings)
     yield

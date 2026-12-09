@@ -1,6 +1,7 @@
 """Starting crawls and retrying dead letters through the API (rolled-back database)."""
 
 from collections.abc import Iterator
+from dataclasses import asdict, replace
 from typing import cast
 
 import pytest
@@ -9,14 +10,15 @@ from fastapi.testclient import TestClient
 from redis import Redis
 from sqlalchemy.orm import Session, sessionmaker
 
-from docs_crawler.api.deps import get_pipeline_deps
+from docs_crawler.api.deps import get_model_job_deps, get_pipeline_deps
 from docs_crawler.crawler.frontier import Frontier
 from docs_crawler.crawler.pipeline import CrawlJob, PipelineDeps
 from docs_crawler.crawler.ratelimit import RateLimiter
 from docs_crawler.crawler.robots_cache import RobotsCache
 from docs_crawler.crawler.sites import site_configs
 from docs_crawler.db.models import Crawl, DeadLetter
-from docs_crawler.db.repository import create_crawl
+from docs_crawler.db.repository import create_crawl, save_model_dead_letter
+from docs_crawler.llm.jobs import ModelJob, ModelJobDeps
 from docs_crawler.testsite.app import ServerSettings, create_app
 
 pytestmark = pytest.mark.integration
@@ -53,7 +55,14 @@ def deps(session: Session, redis_client: Redis, sent: list[CrawlJob]) -> Iterato
 def with_deps(client: TestClient, deps: PipelineDeps) -> TestClient:
     app = cast(FastAPI, client.app)  # TestClient types its app as any ASGI app
     app.dependency_overrides[get_pipeline_deps] = lambda: deps
+    app.dependency_overrides[get_model_job_deps] = lambda: ModelJobDeps(
+        deps.session_factory, no_model_jobs
+    )
     return client
+
+
+def no_model_jobs(job: ModelJob, delay: float) -> None:
+    raise AssertionError(f"a crawl test sent a model job: {job}")
 
 
 def forget_crawls(redis_client: Redis, *crawl_ids: int) -> None:
@@ -231,3 +240,44 @@ def test_retrying_a_dead_letter_that_does_not_exist_is_404(
     admin: TestClient, deps: PipelineDeps
 ) -> None:
     assert with_deps(admin, deps).post("/api/dlq/-1/retry").status_code == 404
+
+
+# --- model jobs share the dead-letter queue ---
+
+
+def test_a_model_job_is_listed_and_sent_back_to_its_own_queue(
+    admin: TestClient, deps: PipelineDeps, session: Session, sent: list[CrawlJob]
+) -> None:
+    job = ModelJob(
+        task="docs_crawler.index_document",
+        kind="index",
+        key="document:api-test",
+        url=f"{BASE}/page/1",
+        args={"document_id": "api-test"},
+        attempt=3,
+    )
+    save_model_dead_letter(
+        session,
+        kind="index",
+        job_key=job.key,
+        url=job.url,
+        error="HTTP 503",
+        attempts=4,
+        payload=asdict(job),
+    )
+    model_sent: list[tuple[ModelJob, float]] = []
+    model_deps = ModelJobDeps(deps.session_factory, lambda j, delay: model_sent.append((j, delay)))
+    client = with_deps(admin, deps)
+    cast(FastAPI, client.app).dependency_overrides[get_model_job_deps] = lambda: model_deps
+
+    [listed] = [d for d in client.get("/api/dlq").json() if d["job_key"] == job.key]
+    retried = client.post(f"/api/dlq/{listed['id']}/retry")
+
+    assert (listed["kind"], listed["crawl_id"], listed["url"]) == ("index", None, job.url)
+    assert (retried.status_code, retried.json()["kind"], retried.json()["crawl_id"]) == (
+        202,
+        "index",
+        None,
+    )
+    assert model_sent == [(replace(job, attempt=0), 0)]
+    assert sent == []  # nothing went to the crawl workers
