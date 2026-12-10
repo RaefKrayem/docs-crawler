@@ -1,7 +1,27 @@
-"""Sending Phase 2 model jobs to their queues (index, extract, ask)."""
+"""Phase 2 model jobs: the tasks on the model queues, and sending jobs to them.
 
-from docs_crawler.llm.jobs import ModelJob
+Only the model-worker service reads these queues (index, extract, ask).
+"""
+
+import logging
+import uuid
+from functools import cache
+
+from redis import Redis
+from sqlalchemy.orm import Session, sessionmaker
+
+from docs_crawler.config import get_settings
+from docs_crawler.crawler.ratelimit import RateLimiter
+from docs_crawler.db.session import create_db_engine, create_session_factory
+from docs_crawler.llm.jobs import ModelJob, ModelJobDeps, give_up, run_model_job
+from docs_crawler.llm.qwen import QwenEmbedder, make_client
+from docs_crawler.llm.ratelimit import ModelRateLimit
+from docs_crawler.llm.recording import DatabaseRecorder
+from docs_crawler.rag.indexing import INDEX_TASK, IndexDeps, index_document, index_job
 from docs_crawler.worker.app import app
+from docs_crawler.worker.tasks import INFRA_ERRORS
+
+logger = logging.getLogger(__name__)
 
 
 def send_model_job(job: ModelJob, delay_seconds: float = 0) -> None:
@@ -14,3 +34,52 @@ def send_model_job(job: ModelJob, delay_seconds: float = 0) -> None:
         app.send_task(job.task, kwargs=kwargs, queue=job.kind, countdown=delay_seconds)
     else:  # no countdown at all: a countdown of 0 would still mark it as a delayed job
         app.send_task(job.task, kwargs=kwargs, queue=job.kind)
+
+
+@app.task(
+    name=INDEX_TASK,
+    autoretry_for=INFRA_ERRORS,  # Postgres or Redis down: try again later, like crawl jobs
+    retry_backoff=True,
+    retry_backoff_max=300,
+    retry_jitter=True,
+    max_retries=None,
+)
+def index_document_task(document_id: str, url: str, attempt: int = 0) -> str:
+    """Chunk and embed one document version; the arguments come from `index_job`."""
+    job = index_job(document_id, url, attempt)
+    deps = job_deps()
+    try:
+        # The embedder is built inside the job: without an API key, the job becomes a
+        # dead letter that names the setting, and an admin can retry it once it is set.
+        return str(
+            run_model_job(job, deps, lambda: index_document(uuid.UUID(document_id), index_deps()))
+        )
+    except INFRA_ERRORS:
+        raise
+    except Exception as error:  # the task boundary: nothing above it can do better
+        logger.exception("index %s failed unexpectedly", job.key)
+        return str(give_up(job, deps, error))
+
+
+@cache
+def session_factory() -> sessionmaker[Session]:
+    """One connection pool per worker process, opened by its first job (after the fork)."""
+    return create_session_factory(create_db_engine(get_settings().database_url))
+
+
+@cache
+def job_deps() -> ModelJobDeps:
+    return ModelJobDeps(session_factory(), send_model_job)
+
+
+@cache
+def index_deps() -> IndexDeps:
+    settings = get_settings()
+    redis = Redis.from_url(settings.redis_url, decode_responses=True)
+    embedder = QwenEmbedder(
+        make_client(settings.qwen_api_key, settings.qwen_base_url),
+        settings.embed_model,
+        DatabaseRecorder(session_factory()),
+        throttle=ModelRateLimit(RateLimiter(redis), settings.model_requests_per_minute),
+    )
+    return IndexDeps(session_factory(), embedder)

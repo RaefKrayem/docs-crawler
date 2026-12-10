@@ -37,6 +37,12 @@ Model jobs run on their own `model-worker` service, which reads only the `index`
 the crawl workers (`docker compose up -d --scale model-worker=2`), and `GET /api/health`
 shows the jobs waiting in each queue (`model_queues`).
 
+Indexing: `docker compose exec api python -m docs_crawler.index_pending` queues an index
+job for every document version not indexed yet (the three documentation sites; add
+`--site testsite` for the test site's pages). A model worker cuts each version into
+chunks both ways (`section` and `window`), embeds only text it has not embedded before
+(`embedding_cache`), and keeps only each page's newest version searchable.
+
 ## Prerequisites
 
 - Git
