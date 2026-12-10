@@ -19,7 +19,9 @@ from docs_crawler.db.models import MODEL_JOB_KINDS
 # status, so the worker log stays one line per page.
 logging.getLogger("httpx2").setLevel(logging.WARNING)
 
-app = Celery("docs_crawler", include=["docs_crawler.worker.tasks"])
+app = Celery(
+    "docs_crawler", include=["docs_crawler.worker.tasks", "docs_crawler.worker.model_tasks"]
+)
 # Phase 2 model jobs wait in their own queues, which only the model-worker service reads,
 # so slow model calls never hold up crawl jobs (those stay in Celery's default queue).
 MODEL_QUEUES: Final = MODEL_JOB_KINDS
