@@ -196,6 +196,26 @@ def test_a_long_table_is_split_between_rows_repeating_the_header() -> None:
     assert sum(body(c).count("| name_") for c in chunks) == 300
 
 
+def test_a_row_too_long_for_one_chunk_is_cut_per_cell_keeping_its_column() -> None:
+    # Like Python's alphabetical index: the whole page is one table row of two huge cells.
+    left = [f"left_{n}()" for n in range(3000)]
+    right = [f"right_{n}()" for n in range(3000)]
+    row = [" ".join(left), " ".join(right)]
+    table = TableBlock(caption=None, headers=["A", "B"], rows=[row], heading_path=TOP)
+
+    chunks = chunk([table])
+
+    assert len(chunks) > 1
+    for c in chunks:
+        assert c.token_estimate <= MAX_CHUNK_TOKENS
+        assert body(c).startswith("| A | B |\n| --- | --- |\n")
+    lines = [line for c in chunks for line in body(c).splitlines()[2:]]
+    assert all(line.startswith("| left_") and line.endswith(" |  |") for line in lines[:2])
+    assert all(line.startswith("|  | right_") for line in lines[-2:])
+    words = " ".join(lines).split()
+    assert sorted(w for w in words if w.endswith("()")) == sorted(left + right)
+
+
 def test_rows_shorter_than_the_header_are_padded() -> None:
     table = TableBlock(caption=None, headers=["A", "B", "C"], rows=[["1"]], heading_path=TOP)
     [only] = chunk([table])

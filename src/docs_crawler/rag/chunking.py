@@ -10,9 +10,10 @@ Two settings, compared in the evaluation (task E4):
 
 In both, every chunk starts with a context line (`site · page title · heading path`) so it
 makes sense on its own, and every table is its own chunk, written as a Markdown table that
-is never cut inside a row (a long table is split between rows, repeating its header row).
-Chunks stay under 1,500 tokens: long sentences and code are cut further, and only a single
-table row longer than that could pass it. Rules from the RAG handbook (sections 4.3-4.10).
+is split between rows, repeating its header row. Chunks stay under 1,500 tokens: long
+sentences, code and table rows are cut further (a row too long on its own, like the single
+row of Python's alphabetical index, becomes one row per part of each cell). Rules from the
+RAG handbook (sections 4.3-4.10).
 """
 
 import math
@@ -190,7 +191,7 @@ def split_long(parts: list[str], by: str = " ") -> Iterator[str]:
 
 
 def table_parts(table: TableBlock) -> Iterator[Piece]:
-    """The table as Markdown, in parts of whole rows that each repeat the header row."""
+    """The table as Markdown, in parts of rows that each repeat the header row."""
     width = max([len(table.headers), *(len(row) for row in table.rows)])
     header = [
         markdown_row(table.headers, width),
@@ -198,14 +199,29 @@ def table_parts(table: TableBlock) -> Iterator[Piece]:
     ]
     caption = [f"**{table.caption}**"] if table.caption else []
     rows: list[str] = []
-    for row in table.rows:
-        line = markdown_row(row, width)
+    for line in (line for row in table.rows for line in row_lines(row, width)):
         candidate = "\n".join([*caption, *header, *rows, line])
         if rows and estimate_tokens(candidate) > MAX_PIECE_TOKENS:
             yield table_piece(table, [*caption, *header, *rows])
             rows = []
         rows.append(line)
     yield table_piece(table, [*caption, *header, *rows])
+
+
+def row_lines(row: Sequence[str], width: int) -> Iterator[str]:
+    """The row as one Markdown line, or several if it is too long for one chunk on its own.
+
+    Python's alphabetical index is a single row of ~116,000 characters. Such a row becomes
+    one line per part of each cell (cut at spaces), in the cell's own column, so the
+    embedding model accepts every chunk and no word is lost.
+    """
+    line = markdown_row(row, width)
+    if estimate_tokens(line) <= MAX_PIECE_TOKENS:
+        yield line
+        return
+    for column, cell in enumerate(row):
+        for part in split_long([" ".join(cell.split())]) if cell.strip() else []:
+            yield markdown_row([*[""] * column, part], width)
 
 
 def table_piece(table: TableBlock, lines: list[str]) -> Piece:
