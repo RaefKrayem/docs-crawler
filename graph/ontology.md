@@ -75,8 +75,14 @@ Rules every edge must follow:
 | **Phase 1 site fields** (code, no LLM) | Python docs `module` → a Module node; `docs_version` and DevDocs `doc_version` → a Version node; the site, DevDocs `doc_slug` and MDN `section` (`Web/JavaScript/…`, `Web/HTML/…`, `Web/HTTP/…`) → a Language node; all PART_OF edges | Already extracted by HTML selectors in Phase 1; the spec says to reuse them instead of asking the LLM |
 | **LLM** (one queued job per chunk) | Class, Function, WebFeature and Concept nodes, Modules and Versions mentioned in the text, and every edge type except PART_OF | These facts are written in sentences ("Raises `JSONDecodeError` if…", "Added in version 3.12", "Use `X` instead") |
 
-The LLM receives the page's site fields as known facts, so it does not extract them again,
-and a list of existing Concept names, so it reuses them instead of inventing near-duplicates.
+The LLM receives the page's site fields as known facts, so it does not extract them again.
+It does not get a list of the Concept names found so far: that list would grow during the
+run, make every prompt different (so Qwen's prompt cache could not be used) and longer.
+Concept names are normalized instead (lowercase, singular), and entity resolution merges
+what is left.
+
+Only `section` chunks are extracted, and Python's index pages (`genindex-*`,
+`py-modindex`) are skipped: they are lists of links, with no sentences to take facts from.
 
 ## LLM output format
 
@@ -87,20 +93,29 @@ and edge types as fixed enums):
 {
   "nodes": [
     {"type": "Function", "name": "json.loads", "props": {"kind": "function"},
+     "description": "Parses a JSON string into a Python object.",
      "span": "json.loads(s, *, cls=None, ...)"}
   ],
   "edges": [
     {"type": "RAISES", "from": "json.loads", "from_type": "Function",
      "to": "json.JSONDecodeError", "to_type": "Class",
      "props": {"condition": "the data being deserialized is not a valid JSON document"},
+     "description": "json.loads raises JSONDecodeError when its input is not valid JSON.",
+     "strength": 10,
      "span": "If the data being deserialized is not a valid JSON document, a JSONDecodeError will be raised."}
   ]
 }
 ```
 
+Besides its type and name, every node has a one-sentence `description` of what the chunk
+says about it, and every edge a `description` of how the chunk links the two ends and a
+`strength` from 1 to 10 (10 = the text ties them clearly and directly, 1 = only loosely).
+The strength is the LLM's own judgement, so answers show it as the fact's confidence instead
+of presenting the fact as certain.
+
 A response is rejected (and logged with the reason) when it is not valid JSON for the
-schema, uses a type not listed here, breaks a source / target rule, or has a `span` that
-does not appear in the chunk text (compared after collapsing whitespace).
+schema, uses a type not listed here, breaks a source / target rule, has a `strength`
+outside 1-10, or has a `span` that does not appear in the chunk text (compared after collapsing whitespace).
 
 Every node and edge stores its provenance in `kg_evidence`: chunk, document version, source
 URL and the supporting `span`.
