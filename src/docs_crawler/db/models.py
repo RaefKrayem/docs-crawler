@@ -26,10 +26,12 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from docs_crawler.graph.ontology import EDGE_TYPES, NODE_TYPES
 from docs_crawler.processing.clean import Site
 
 CrawlMode = Literal["full", "incremental"]
@@ -327,6 +329,8 @@ class Chunk(Base):
     )
     is_current: Mapped[bool] = mapped_column(server_default="true")
     created_at: Mapped[datetime] = created_now()
+    # Set when its facts were extracted into the graph (section chunks only).
+    extracted_at: Mapped[datetime | None]
 
 
 class EmbeddingCache(Base):
@@ -365,6 +369,143 @@ class ModelCall(Base):
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 8))
     duration_ms: Mapped[int]
     created_at: Mapped[datetime] = created_now()
+
+
+# --- the knowledge graph (Track 1): nodes, aliases, edges and their evidence ---
+
+
+class KgNode(Base):
+    """One entity: a module, class, function, web feature, version, concept or language.
+
+    `key` is its identity (graph/keys.py): mentions with the same type and key are one node.
+    """
+
+    __tablename__ = "kg_node"
+    __table_args__ = (
+        UniqueConstraint("type", "key"),
+        CheckConstraint(one_of("type", NODE_TYPES), name="type"),
+    )
+
+    id: Mapped[int] = bigint_id()
+    type: Mapped[str] = mapped_column(Text)
+    key: Mapped[str] = mapped_column(Text)
+    name: Mapped[str] = mapped_column(Text)
+    props: Mapped[dict[str, str]] = mapped_column(JSONB, server_default="{}")
+    created_at: Mapped[datetime] = created_now()
+
+
+class KgAlias(Base):
+    """A name a node is written with in the docs (`json.loads()`, `loads`)."""
+
+    __tablename__ = "kg_alias"
+    __table_args__ = (
+        Index(None, "alias"),  # exact lookup of a name in a question
+        # Close matches (typos, `JSONDecodeError` for `json.JSONDecodeError`).
+        Index(
+            "ix_kg_alias_alias_trgm",
+            "alias",
+            postgresql_using="gin",
+            postgresql_ops={"alias": "gin_trgm_ops"},
+        ),
+    )
+
+    node_id: Mapped[int] = mapped_column(
+        ForeignKey("kg_node.id", ondelete="CASCADE"), primary_key=True
+    )
+    alias: Mapped[str] = mapped_column(Text, primary_key=True)
+
+
+class KgEdge(Base):
+    """A fact linking two nodes; the same fact found on many pages is one edge."""
+
+    __tablename__ = "kg_edge"
+    __table_args__ = (
+        UniqueConstraint("type", "src_id", "dst_id", "props"),
+        CheckConstraint(one_of("type", EDGE_TYPES), name="type"),
+        CheckConstraint("src_id <> dst_id", name="not_to_itself"),
+        Index(None, "src_id", "type"),
+        Index(None, "dst_id", "type"),
+    )
+
+    id: Mapped[int] = bigint_id()
+    type: Mapped[str] = mapped_column(Text)
+    src_id: Mapped[int] = mapped_column(ForeignKey("kg_node.id", ondelete="CASCADE"))
+    dst_id: Mapped[int] = mapped_column(ForeignKey("kg_node.id", ondelete="CASCADE"))
+    props: Mapped[dict[str, str]] = mapped_column(JSONB, server_default="{}")
+    created_at: Mapped[datetime] = created_now()
+
+
+class KgEvidence(Base):
+    """Where a node or an edge was found: chunk, document version, URL and the text.
+
+    Exactly one of `node_id` and `edge_id` is set. A chunk gives one piece of evidence per
+    node or edge, so extracting a chunk again cannot add copies. `description` and
+    `strength` (1-10, edges only) come from the LLM; facts made by code have neither.
+    """
+
+    __tablename__ = "kg_evidence"
+    __table_args__ = (
+        CheckConstraint("(node_id IS NULL) <> (edge_id IS NULL)", name="node_or_edge"),
+        CheckConstraint(
+            "strength IS NULL OR (edge_id IS NOT NULL AND strength BETWEEN 1 AND 10)",
+            name="strength",
+        ),
+        Index(
+            None,
+            "chunk_id",
+            "node_id",
+            unique=True,
+            postgresql_where=text("node_id IS NOT NULL"),
+        ),
+        Index(
+            None,
+            "chunk_id",
+            "edge_id",
+            unique=True,
+            postgresql_where=text("edge_id IS NOT NULL"),
+        ),
+        Index(None, "node_id"),
+        Index(None, "edge_id"),
+        Index(None, "document_id", "document_version"),  # a new version drops the old evidence
+    )
+
+    id: Mapped[int] = bigint_id()
+    node_id: Mapped[int | None] = mapped_column(ForeignKey("kg_node.id", ondelete="CASCADE"))
+    edge_id: Mapped[int | None] = mapped_column(ForeignKey("kg_edge.id", ondelete="CASCADE"))
+    document_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("documents.id"))
+    document_version: Mapped[int]
+    chunk_id: Mapped[int] = mapped_column(ForeignKey("chunks.id", ondelete="CASCADE"))
+    source_url: Mapped[str] = mapped_column(Text)
+    span: Mapped[str] = mapped_column(Text)  # the supporting text
+    description: Mapped[str | None] = mapped_column(Text)
+    strength: Mapped[int | None]
+    created_at: Mapped[datetime] = created_now()
+
+
+class ExtractionCache(Base):
+    """A checked extraction answer by chunk text, so the same text is never paid for twice."""
+
+    __tablename__ = "extraction_cache"
+    __table_args__ = (CheckConstraint(f"text_hash {SHA256_HEX}", name="text_hash_sha256"),)
+
+    text_hash: Mapped[str] = mapped_column(Text, primary_key=True)
+    model: Mapped[str] = mapped_column(Text, primary_key=True)
+    # A new prompt gives different answers for the same text.
+    prompt_version: Mapped[int] = mapped_column(primary_key=True)
+    answer: Mapped[dict[str, object]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = created_now()
+
+
+class RejectedExtraction(Base):
+    """A node or edge the LLM gave that broke an ontology rule, with the reason."""
+
+    __tablename__ = "rejected_extractions"
+
+    id: Mapped[int] = bigint_id()
+    chunk_id: Mapped[int] = mapped_column(ForeignKey("chunks.id", ondelete="CASCADE"), index=True)
+    reason: Mapped[str] = mapped_column(Text)
+    item: Mapped[dict[str, object]] = mapped_column(JSONB)
+    rejected_at: Mapped[datetime] = created_now()
 
 
 class User(Base):
