@@ -60,6 +60,9 @@ class Settings(BaseSettings):
     # All model calls together, from every worker and the API (one shared Redis bucket).
     # Keep it under the provider's limit for the account.
     model_requests_per_minute: int = Field(default=60, ge=1)
+    # A question is refused without asking the model when even its closest chunk is
+    # further than this (cosine distance, 0 to 2). Tuned on the evaluation questions.
+    answer_max_distance: float = Field(default=0.5, gt=0, le=2)
 
     @field_validator("qwen_api_key")
     @classmethod
