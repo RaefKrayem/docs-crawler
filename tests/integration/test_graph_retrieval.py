@@ -1,4 +1,4 @@
-"""Graph retrieval on a small graph.
+"""Graph retrieval and the graph API on a small graph.
 
 load RAISES DecodeError INHERITS_FROM BaseError INHERITS_FROM RootError, each fact on its
 own page, and another function that also raises BaseError. Names start with a fresh module
@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
@@ -204,3 +205,35 @@ def test_the_neighborhood_has_the_edges_up_to_the_depth(session: Session, chain:
         [proof] = edge.proofs
         assert chain.decode.name in proof.span
         assert proof.strength == 9
+
+
+# --- the API ---
+
+
+def test_the_api_finds_a_node_and_shows_its_neighbors(viewer: TestClient, chain: Chain) -> None:
+    found = viewer.get("/api/graph/nodes", params={"q": chain.decode.name, "limit": 1}).json()
+    assert [(node["name"], node["type"]) for node in found] == [(chain.decode.name, "Class")]
+
+    response = viewer.get(f"/api/graph/nodes/{found[0]['id']}/neighbors", params={"depth": 2})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert len(body["edges"]) == 4
+    assert {node["name"] for node in body["nodes"] if node["start"]} == {chain.decode.name}
+    proof = body["edges"][0]["proofs"][0]
+    assert (proof["strength"], proof["url"].startswith("https://docs.python.org/3/test/")) == (
+        9,
+        True,
+    )
+
+
+def test_the_api_checks_the_node_and_the_depth(viewer: TestClient) -> None:
+    assert viewer.get("/api/graph/nodes/999999999999/neighbors").status_code == 404
+    assert viewer.get("/api/graph/nodes/1/neighbors", params={"depth": 3}).status_code == 422
+    assert viewer.get("/api/graph/nodes", params={"q": ""}).status_code == 422
+
+
+def test_the_graph_api_needs_a_login(viewer: TestClient) -> None:
+    viewer.cookies.clear()
+    assert viewer.get("/api/graph/nodes", params={"q": "json"}).status_code == 401
+    assert viewer.get("/api/graph/nodes/1/neighbors").status_code == 401
