@@ -135,3 +135,73 @@ export interface SearchResults {
   query: string;
   hits: SearchHit[];
 }
+
+export type AskMode = "rag" | "graph";
+export type AskStatus = "pending" | "done" | "refused" | "failed";
+
+export interface AskCreated {
+  id: string;
+  status: AskStatus;
+}
+
+export interface Citation {
+  source: number; // the source's number in the prompt, the same in every sentence
+  chunk_id: number;
+  url: string;
+  heading_path: string[];
+  quote: string;
+}
+
+export interface Answer {
+  sentences: { text: string; citations: Citation[] }[];
+  removed: string[]; // what the citation checks took out, and why
+  refusal: string | null;
+}
+
+export interface RetrievedChunk {
+  chunk_id: number;
+  document_id: string;
+  url: string;
+  site: Site;
+  heading_path: string[];
+  distance: number | null;
+  source: number | null; // its number in the answer's citations, if it was sent
+}
+
+export interface SubgraphNode {
+  id: number;
+  type: string;
+  key: string;
+  name: string;
+  start: boolean; // found from a name in the question
+}
+
+export interface SubgraphEdge {
+  id: number;
+  type: string;
+  source: number; // node ids
+  target: number;
+  props: Record<string, string>;
+  confidence: number | null;
+  proofs: { url: string; span: string; strength: number | null }[];
+}
+
+export interface Subgraph {
+  nodes: SubgraphNode[];
+  edges: SubgraphEdge[];
+}
+
+export interface Ask {
+  id: string;
+  question: string;
+  mode: AskMode;
+  site: Site | null;
+  status: AskStatus;
+  answer: Answer | null;
+  refusal_reason: string | null;
+  error: string | null;
+  retrieved: RetrievedChunk[] | null;
+  subgraph: Subgraph | null;
+  created_at: string;
+  answered_at: string | null;
+}

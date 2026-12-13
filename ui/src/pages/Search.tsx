@@ -3,17 +3,13 @@ import type { FormEvent } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 
 import { api } from "../api";
+import type { BackTo } from "../backTo";
 import { siteLabel, withoutScheme } from "../format";
 import { Marked } from "../Marked";
 import { type SearchResults, SITES } from "../types";
 
 // The API's default number of hits; a full page means there may be more.
 const MAX_HITS = 20;
-
-/** What the document page needs to offer "Back to results". */
-export interface FromSearch {
-  search: string; // the results page's ?q=…&site=…
-}
 
 /** The query and the site filter live in the address, so a search can be shared or gone back to. */
 export function Search() {
@@ -41,7 +37,7 @@ export function Search() {
     show(String(new FormData(event.currentTarget).get("q") ?? ""), site);
   }
 
-  const from: FromSearch = { search: location.search };
+  const from: BackTo = { path: `/search${location.search}`, label: "Back to the results" };
   const hits = results.data?.hits ?? [];
 
   return (

@@ -1,12 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { Link, useLocation, useParams } from "react-router";
+import { Link, useParams } from "react-router";
 
 import { api } from "../api";
+import { useBackTo } from "../backTo";
 import { Blocks } from "../Blocks";
 import { formatDayTime, formatTime, siteLabel, withoutScheme } from "../format";
 import type { DocumentDetail, DocumentSummary, RawPage, Version } from "../types";
-import type { FromSearch } from "./Search";
 
 /** Every version of the page that `id` is one version of, oldest first. */
 function useVersions(id: string) {
@@ -16,18 +16,9 @@ function useVersions(id: string) {
   });
 }
 
-/** The search this page was opened from, kept while moving between versions and linked pages. */
-function useFromSearch(): FromSearch | null {
-  const state: unknown = useLocation().state;
-  if (typeof state === "object" && state !== null && "search" in state && typeof state.search === "string") {
-    return { search: state.search };
-  }
-  return null;
-}
-
 function Versions({ id }: { id: string }) {
   const versions = useVersions(id);
-  const from = useFromSearch();
+  const from = useBackTo();
   if (versions.isError) {
     return <p className="error">{versions.error.message}</p>;
   }
@@ -59,7 +50,7 @@ function Versions({ id }: { id: string }) {
 }
 
 function LinkedFrom({ id }: { id: string }) {
-  const from = useFromSearch();
+  const from = useBackTo();
   const sources = useQuery({
     queryKey: ["linked-from", id],
     queryFn: () => api.get<DocumentSummary[]>(`/documents/${id}/linked-from`),
@@ -132,15 +123,15 @@ function VersionTag({ id, version }: { id: string; version: number }) {
 
 export function Document() {
   const { id = "" } = useParams();
-  const from = useFromSearch();
+  const from = useBackTo();
   const doc = useQuery({
     queryKey: ["document", id],
     queryFn: () => api.get<DocumentDetail>(`/documents/${id}`),
   });
 
   const back = from ? (
-    <Link to={`/search${from.search}`} className="back">
-      ← Back to the results
+    <Link to={from.path} className="back">
+      ← {from.label}
     </Link>
   ) : (
     <Link to="/search" className="back">
