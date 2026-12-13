@@ -44,6 +44,9 @@ Role = Literal["admin", "viewer"]
 Chunker = Literal["section", "window"]
 # What a model call was for; the cost report adds up model_calls per purpose.
 ModelPurpose = Literal["embed_documents", "embed_query", "answer", "extract", "judge"]
+# How a question is answered: from chunks (RAG) or from the knowledge graph (GraphRAG).
+AskMode = Literal["rag", "graph"]
+AskStatus = Literal["pending", "done", "refused", "failed"]
 
 SITES: Final = get_args(Site)
 CRAWL_MODES: Final = get_args(CrawlMode)
@@ -54,6 +57,8 @@ CHUNKERS: Final = get_args(Chunker)
 MODEL_JOB_KINDS: Final = get_args(ModelJobKind)
 DEAD_LETTER_KINDS: Final = get_args(DeadLetterKind)
 MODEL_PURPOSES: Final = get_args(ModelPurpose)
+ASK_MODES: Final = get_args(AskMode)
+ASK_STATUSES: Final = get_args(AskStatus)
 # Fixed by the column type: another size needs a migration and a full re-embedding.
 EMBED_DIM: Final = 768
 SHA256_HEX = "~ '^[0-9a-f]{64}$'"
@@ -506,6 +511,42 @@ class RejectedExtraction(Base):
     reason: Mapped[str] = mapped_column(Text)
     item: Mapped[dict[str, object]] = mapped_column(JSONB)
     rejected_at: Mapped[datetime] = created_now()
+
+
+class Ask(Base):
+    """A question and its cited answer, written by the `answer_question` job.
+
+    The API creates the row (pending) and queues the job; the job fills in the answer,
+    or the reason it refused, or why it failed. The chunks it used are stored with their
+    scores, so an answer can be checked later without searching again.
+    """
+
+    __tablename__ = "asks"
+    __table_args__ = (
+        CheckConstraint(one_of("mode", ASK_MODES), name="mode"),
+        CheckConstraint(one_of("status", ASK_STATUSES), name="status"),
+        CheckConstraint(f"site IS NULL OR {one_of('site', SITES)}", name="site"),
+        CheckConstraint(one_of("chunker", CHUNKERS), name="chunker"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid.uuid4)
+    # Who asked; NULL for questions asked by scripts (the evaluation).
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True
+    )
+    question: Mapped[str] = mapped_column(Text)
+    mode: Mapped[str] = mapped_column(Text, server_default="rag")
+    site: Mapped[str | None] = mapped_column(Text)  # only this site's chunks, if set
+    chunker: Mapped[str] = mapped_column(Text, server_default="section")
+    status: Mapped[str] = mapped_column(Text, server_default="pending")
+    # The kept sentences with their checked citations, and what the checks removed.
+    answer: Mapped[dict[str, object] | None] = mapped_column(JSONB)
+    refusal_reason: Mapped[str | None] = mapped_column(Text)
+    error: Mapped[str | None] = mapped_column(Text)  # why the job failed
+    retrieved: Mapped[list[dict[str, object]] | None] = mapped_column(JSONB)
+    subgraph: Mapped[dict[str, object] | None] = mapped_column(JSONB)  # graph mode only
+    created_at: Mapped[datetime] = created_now()
+    answered_at: Mapped[datetime | None]
 
 
 class User(Base):

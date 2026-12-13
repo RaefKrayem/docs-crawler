@@ -16,10 +16,11 @@ from docs_crawler.config import get_settings
 from docs_crawler.crawler.ratelimit import RateLimiter
 from docs_crawler.db.session import create_db_engine, create_session_factory
 from docs_crawler.graph.extraction import EXTRACT_TASK, ExtractDeps, extract_chunk, extract_job
-from docs_crawler.llm.jobs import ModelJob, ModelJobDeps, give_up, run_model_job
+from docs_crawler.llm.jobs import JobOutcome, ModelJob, ModelJobDeps, give_up, run_model_job
 from docs_crawler.llm.qwen import QwenChatModel, QwenEmbedder, make_client
 from docs_crawler.llm.ratelimit import ModelRateLimit
 from docs_crawler.llm.recording import DatabaseRecorder
+from docs_crawler.rag.asking import ANSWER_TASK, AskDeps, answer_question, ask_job, mark_failed
 from docs_crawler.rag.indexing import INDEX_TASK, IndexDeps, index_document, index_job
 from docs_crawler.worker.app import app
 from docs_crawler.worker.tasks import INFRA_ERRORS
@@ -85,6 +86,30 @@ def extract_chunk_task(chunk_id: int, url: str, attempt: int = 0) -> str:
         return str(give_up(job, deps, error))
 
 
+@app.task(
+    name=ANSWER_TASK,
+    autoretry_for=INFRA_ERRORS,
+    retry_backoff=True,
+    retry_backoff_max=300,
+    retry_jitter=True,
+    max_retries=None,
+)
+def answer_question_task(ask_id: str, attempt: int = 0) -> str:
+    """Answer one ask with cited sentences; the arguments come from `ask_job`."""
+    job = ask_job(ask_id, attempt)
+    deps = job_deps()
+    try:
+        outcome = run_model_job(job, deps, lambda: answer_question(uuid.UUID(ask_id), ask_deps()))
+    except INFRA_ERRORS:
+        raise
+    except Exception as error:  # the task boundary: nothing above it can do better
+        logger.exception("ask %s failed unexpectedly", job.key)
+        outcome = give_up(job, deps, error)
+    if outcome is JobOutcome.DEAD_LETTER:  # tell the person who asked; an admin can retry
+        mark_failed(session_factory(), uuid.UUID(ask_id), "the answer job failed")
+    return str(outcome)
+
+
 @cache
 def session_factory() -> sessionmaker[Session]:
     """One connection pool per worker process, opened by its first job (after the fork)."""
@@ -121,8 +146,25 @@ def extract_deps() -> ExtractDeps:
 
 
 @cache
+def ask_deps() -> AskDeps:
+    settings = get_settings()
+    client = make_client(settings.qwen_api_key, settings.qwen_base_url)
+    record = DatabaseRecorder(session_factory())
+    return AskDeps(
+        session_factory(),
+        QwenChatModel(client, settings.llm_answer_model, record, throttle=model_throttle()),
+        QwenEmbedder(client, settings.embed_model, record, throttle=model_throttle()),
+        redis_client(),
+        settings.answer_max_distance,
+    )
+
+
+@cache
 def model_throttle() -> ModelRateLimit:
     """The shared requests-per-minute limit, for every model call of this worker."""
-    settings = get_settings()
-    redis = Redis.from_url(settings.redis_url, decode_responses=True)
-    return ModelRateLimit(RateLimiter(redis), settings.model_requests_per_minute)
+    return ModelRateLimit(RateLimiter(redis_client()), get_settings().model_requests_per_minute)
+
+
+@cache
+def redis_client() -> Redis:
+    return Redis.from_url(get_settings().redis_url, decode_responses=True)
