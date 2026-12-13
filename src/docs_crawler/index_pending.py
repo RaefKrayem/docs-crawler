@@ -24,8 +24,7 @@ from docs_crawler.db.models import SITES, Document, DocumentEvent, Page
 from docs_crawler.db.session import create_db_engine, create_session_factory
 from docs_crawler.processing.clean import Site
 from docs_crawler.rag.indexing import index_job
-from docs_crawler.worker.app import use_broker_from_settings
-from docs_crawler.worker.model_tasks import send_model_job
+from docs_crawler.worker.app import send_model_job, use_broker_from_settings
 
 DOCUMENTATION_SITES: tuple[Site, ...] = ("python_docs", "devdocs", "mdn")
 

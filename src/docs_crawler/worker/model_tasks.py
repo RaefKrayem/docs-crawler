@@ -16,28 +16,16 @@ from docs_crawler.config import get_settings
 from docs_crawler.crawler.ratelimit import RateLimiter
 from docs_crawler.db.session import create_db_engine, create_session_factory
 from docs_crawler.graph.extraction import EXTRACT_TASK, ExtractDeps, extract_chunk, extract_job
-from docs_crawler.llm.jobs import JobOutcome, ModelJob, ModelJobDeps, give_up, run_model_job
+from docs_crawler.llm.jobs import JobOutcome, ModelJobDeps, give_up, run_model_job
 from docs_crawler.llm.qwen import QwenChatModel, QwenEmbedder, make_client
 from docs_crawler.llm.ratelimit import ModelRateLimit
 from docs_crawler.llm.recording import DatabaseRecorder
 from docs_crawler.rag.asking import ANSWER_TASK, AskDeps, answer_question, ask_job, mark_failed
 from docs_crawler.rag.indexing import INDEX_TASK, IndexDeps, index_document, index_job
-from docs_crawler.worker.app import app
+from docs_crawler.worker.app import app, send_model_job
 from docs_crawler.worker.tasks import INFRA_ERRORS
 
 logger = logging.getLogger(__name__)
-
-
-def send_model_job(job: ModelJob, delay_seconds: float = 0) -> None:
-    """Queue the job's task on the job kind's queue, after `delay_seconds`.
-
-    Sent by task name, so the API can queue jobs without importing the model tasks.
-    """
-    kwargs = {**job.args, "attempt": job.attempt}
-    if delay_seconds > 0:
-        app.send_task(job.task, kwargs=kwargs, queue=job.kind, countdown=delay_seconds)
-    else:  # no countdown at all: a countdown of 0 would still mark it as a delayed job
-        app.send_task(job.task, kwargs=kwargs, queue=job.kind)
 
 
 @app.task(

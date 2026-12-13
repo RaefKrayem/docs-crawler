@@ -5,6 +5,7 @@ Everything written to Postgres is rolled back and every Redis key deleted afterw
 """
 
 import time
+import uuid
 from collections import Counter, deque
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
@@ -45,6 +46,7 @@ from docs_crawler.db.models import (
     Page,
     RejectedDocument,
 )
+from docs_crawler.processing.clean import Site
 from docs_crawler.testsite.app import ServerSettings, create_app
 
 pytestmark = pytest.mark.integration
@@ -633,6 +635,56 @@ def test_a_changed_page_gets_a_new_version_and_the_old_one_is_kept(
     (v1, hash1, event1), (v2, hash2, event2) = versions(crawler, "/editable/intro")
     assert (v1, event1, v2, event2) == (1, "created", 2, "changed")
     assert hash1 != hash2
+
+
+def send_versions_to(crawler: Crawler, sites: frozenset[Site]) -> list[tuple[uuid.UUID, str]]:
+    """Make the crawler record the versions it sends to be indexed, instead of queueing."""
+    sent: list[tuple[uuid.UUID, str]] = []
+    crawler.deps = replace(
+        crawler.deps,
+        send_index=lambda document_id, url: sent.append((document_id, url)),
+        index_sites=sites,
+    )
+    return sent
+
+
+def newest_version_id(crawler: Crawler, path: str) -> uuid.UUID:
+    with crawler.deps.session_factory() as session:
+        return session.execute(
+            select(Document.id)
+            .join(Page, Page.id == Document.page_id)
+            .where(Page.url == f"{BASE}{path}")
+            .order_by(Document.version.desc())
+            .limit(1)
+        ).scalar_one()
+
+
+def test_each_new_version_is_sent_to_be_indexed_once(
+    crawler: Crawler, testsite: TestClient
+) -> None:
+    sent = send_versions_to(crawler, frozenset({"testsite"}))
+    crawler.start()
+    crawler.run(deliver_twice=True)  # a job run twice still sends its version once
+    assert len(sent) == ALL_PAGES
+    assert len(set(sent)) == ALL_PAGES
+
+    testsite.put("/editable/intro", content="The intro was rewritten.")
+    sent.clear()
+    crawler.start(mode="incremental")
+    crawler.run()
+
+    # Only the changed page: unchanged pages (304) make no version and send nothing.
+    path = "/editable/intro"
+    assert sent == [(newest_version_id(crawler, path), f"{BASE}{path}")]
+
+
+def test_a_site_not_chosen_for_indexing_sends_nothing(crawler: Crawler) -> None:
+    sent = send_versions_to(crawler, frozenset({"python_docs", "devdocs", "mdn"}))
+    crawler.start()
+    crawler.run()
+
+    assert crawler.outcomes == Counter({Outcome.SAVED: ALL_PAGES})
+    assert sent == []
 
 
 def test_a_full_crawl_of_unchanged_pages_stores_no_new_version(crawler: Crawler) -> None:
