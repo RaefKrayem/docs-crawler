@@ -61,6 +61,11 @@ page becomes `json.loads`; the merge rules are in `graph/ontology.md`) and write
 merge to the merge log (`kg_merge`). `graph/chains.sql` checks that the ontology's example
 chains are connected; `graph/merge-check.md` is the hand check of 20 merges.
 
+Graph updates: when a page's new version is indexed, the facts its older versions gave
+are removed from the graph, with every edge and node no page supports any more, and the
+new version's chunks are queued for extraction. A chunk whose text did not change is
+answered from the extraction cache, without a model call.
+
 ## Prerequisites
 
 - Git

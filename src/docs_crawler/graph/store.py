@@ -5,10 +5,10 @@ Every write is idempotent: a node is one row per (type, key), an edge one row pe
 edge. Extracting a chunk again first deletes that chunk's evidence, then writes it anew.
 """
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, exists, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -132,6 +132,37 @@ def store_facts(
 def delete_chunk_evidence(session: Session, chunk_id: int) -> None:
     """Remove what one chunk said, before it is extracted again."""
     session.execute(delete(KgEvidence).where(KgEvidence.chunk_id == chunk_id))
+
+
+def delete_unsupported_edges(session: Session, edge_ids: Collection[int]) -> int:
+    """Delete the edges among `edge_ids` that no evidence supports any more; return how many."""
+    if not edge_ids:
+        return 0
+    deleted = session.scalars(
+        delete(KgEdge)
+        .where(KgEdge.id.in_(edge_ids), ~exists().where(KgEvidence.edge_id == KgEdge.id))
+        .returning(KgEdge.id)
+    )
+    return len(deleted.all())
+
+
+def delete_unsupported_nodes(session: Session, node_ids: Collection[int]) -> int:
+    """Delete the nodes among `node_ids` with no evidence and no edge (aliases go with them).
+
+    Delete the unsupported edges first: an edge keeps its two ends.
+    """
+    if not node_ids:
+        return 0
+    deleted = session.scalars(
+        delete(KgNode)
+        .where(
+            KgNode.id.in_(node_ids),
+            ~exists().where(KgEvidence.node_id == KgNode.id),
+            ~exists().where((KgEdge.src_id == KgNode.id) | (KgEdge.dst_id == KgNode.id)),
+        )
+        .returning(KgNode.id)
+    )
+    return len(deleted.all())
 
 
 def _upsert_node(session: Session, ref: NodeRef) -> int:

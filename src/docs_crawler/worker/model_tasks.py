@@ -118,7 +118,12 @@ def index_deps() -> IndexDeps:
         DatabaseRecorder(session_factory()),
         throttle=model_throttle(),
     )
-    return IndexDeps(session_factory(), embedder)
+    return IndexDeps(session_factory(), embedder, send_extract=send_extract_job)
+
+
+def send_extract_job(chunk_id: int, url: str) -> None:
+    """Queue a chunk of a new version to have its facts extracted."""
+    send_model_job(extract_job(chunk_id, url))
 
 
 @cache

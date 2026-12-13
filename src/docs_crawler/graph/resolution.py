@@ -25,12 +25,16 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from sqlalchemy import delete, exists, func, select, update
+from sqlalchemy import delete, exists, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, aliased
 
 from docs_crawler.db.models import Document, KgAlias, KgEdge, KgEvidence, KgMerge, KgNode
-from docs_crawler.graph.store import upsert_edge
+from docs_crawler.graph.store import (
+    delete_unsupported_edges,
+    delete_unsupported_nodes,
+    upsert_edge,
+)
 
 BUILTIN_NAMES: Final = frozenset(dir(builtins))
 CODE_TYPES: Final = ("Function", "Class")
@@ -62,8 +66,8 @@ def resolve_short_names(session: Session, chunk_ids: Sequence[int] | None = None
     for move in moves:
         _move_node_evidence(session, move)
     edges_moved, old_edges = _move_edge_evidence(session, moves)
-    _delete_edges_without_evidence(session, old_edges)
-    nodes_deleted = _delete_nodes_without_evidence(session, {move.short_id for move in moves})
+    delete_unsupported_edges(session, old_edges)
+    nodes_deleted = delete_unsupported_nodes(session, {move.short_id for move in moves})
     return Resolution(len(moves), ambiguous, edges_moved, nodes_deleted)
 
 
@@ -250,26 +254,3 @@ def _has_node_evidence(session: Session, chunk_id: int, node_id: int) -> bool:
 def _has_edge_evidence(session: Session, chunk_id: int, edge_id: int) -> bool:
     found = exists().where(KgEvidence.chunk_id == chunk_id, KgEvidence.edge_id == edge_id)
     return bool(session.scalar(select(found)))
-
-
-def _delete_edges_without_evidence(session: Session, edge_ids: set[int]) -> None:
-    if edge_ids:
-        session.execute(
-            delete(KgEdge).where(
-                KgEdge.id.in_(edge_ids), ~exists().where(KgEvidence.edge_id == KgEdge.id)
-            )
-        )
-
-
-def _delete_nodes_without_evidence(session: Session, node_ids: set[int]) -> int:
-    """Delete the short nodes no chunk mentions any more (their aliases go with them)."""
-    if not node_ids:
-        return 0
-    unused = (
-        KgNode.id.in_(node_ids),
-        ~exists().where(KgEvidence.node_id == KgNode.id),
-        ~exists().where((KgEdge.src_id == KgNode.id) | (KgEdge.dst_id == KgNode.id)),
-    )
-    count = session.scalar(select(func.count()).where(*unused)) or 0
-    session.execute(delete(KgNode).where(*unused))
-    return count

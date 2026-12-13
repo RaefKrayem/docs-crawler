@@ -4,15 +4,18 @@ import hashlib
 import math
 import uuid
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from docs_crawler.db.models import EMBED_DIM, Chunk, DocumentEvent
+from docs_crawler.db.models import EMBED_DIM, Chunk, DocumentEvent, KgEdge, KgEvidence, KgNode
 from docs_crawler.db.repository import add_document_event, save_document, upsert_page
+from docs_crawler.graph.keys import node_ref
+from docs_crawler.graph.store import EdgeMention, store_facts
 from docs_crawler.index_pending import pending_documents
 from docs_crawler.processing.blocks import Block, HeadingBlock, ParagraphBlock
 from docs_crawler.processing.hashing import content_hash
@@ -152,6 +155,80 @@ def test_a_new_version_retires_the_old_chunks(session: Session, deps: IndexDeps)
 
     assert {c.is_current for c in chunks_of(session, first)} == {False}
     assert {c.is_current for c in chunks_of(session, second)} == {True}
+
+
+def section_chunk(session: Session, doc_id: uuid.UUID) -> Chunk:
+    return next(c for c in chunks_of(session, doc_id) if c.chunker == "section")
+
+
+def deprecated(name: str) -> EdgeMention:
+    """`name` DEPRECATED_IN Python 3.12, as an extraction would store it."""
+    return EdgeMention(
+        "DEPRECATED_IN",
+        node_ref("Function", name, "python"),
+        node_ref("Version", "3.12", "python"),
+        "Deprecated since version 3.12.",
+        strength=9,
+    )
+
+
+def graph_node(session: Session, key: str) -> KgNode | None:
+    return session.scalar(select(KgNode).where(KgNode.type == "Function", KgNode.key == key))
+
+
+def deprecated_proofs(session: Session, key: str) -> list[int]:
+    """Evidence counts of the DEPRECATED_IN edges from the Function `key`."""
+    found = graph_node(session, key)
+    if found is None:
+        return []
+    return list(
+        session.scalars(
+            select(func.count(KgEvidence.id))
+            .select_from(KgEdge)
+            .outerjoin(KgEvidence, KgEvidence.edge_id == KgEdge.id)
+            .where(KgEdge.type == "DEPRECATED_IN", KgEdge.src_id == found.id)
+            .group_by(KgEdge.id)
+        )
+    )
+
+
+def test_a_new_version_drops_the_facts_only_its_old_version_stated(
+    session: Session, deps: IndexDeps
+) -> None:
+    url, module = new_url(), f"m{uuid4().hex[:12]}"
+    only_here, also_elsewhere = f"{module}.old_api", f"{module}.shared_api"
+    first = save_version(session, url, 1, "has a deprecated function")
+    index_document(first, deps)
+    store_facts(session, section_chunk(session, first), [], [deprecated(only_here)])
+    store_facts(session, section_chunk(session, first), [], [deprecated(also_elsewhere)])
+    other = save_version(session, new_url(), 1, "names the shared function")
+    index_document(other, deps)
+    store_facts(session, section_chunk(session, other), [], [deprecated(also_elsewhere)])
+
+    second = save_version(session, url, 2, "no longer deprecates anything")
+    index_document(second, deps)
+    session.expire_all()
+
+    old_chunks = [c.id for c in chunks_of(session, first)]
+    assert session.scalar(select(func.count()).where(KgEvidence.chunk_id.in_(old_chunks))) == 0
+    assert graph_node(session, f"python:{only_here}") is None  # its node and edge are gone
+    assert deprecated_proofs(session, f"python:{also_elsewhere}") == [1]  # the other page's
+
+
+def test_a_current_version_sends_its_section_chunks_to_extract(
+    session: Session, deps: IndexDeps
+) -> None:
+    sent: list[tuple[int, str]] = []
+    deps = replace(deps, send_extract=lambda chunk_id, url: sent.append((chunk_id, url)))
+    url = new_url()
+    first = save_version(session, url, 1, "encodes JSON")
+    second = save_version(session, url, 2, "encodes and decodes JSON")
+
+    index_document(second, deps)
+    index_document(first, deps)  # replaced already: nothing to extract
+
+    sections = [c for c in chunks_of(session, second) if c.chunker == "section"]
+    assert sorted(sent) == sorted((c.id, url) for c in sections)
 
 
 def test_a_version_already_replaced_is_skipped_without_embedding(
