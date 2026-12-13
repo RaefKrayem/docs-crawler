@@ -23,8 +23,7 @@ from docs_crawler.db.models import SITES, Chunk
 from docs_crawler.db.session import create_db_engine, create_session_factory
 from docs_crawler.graph.extraction import EXTRACTED_CHUNKER, INDEX_PAGE, extract_job
 from docs_crawler.index_pending import DOCUMENTATION_SITES
-from docs_crawler.worker.app import use_broker_from_settings
-from docs_crawler.worker.model_tasks import send_model_job
+from docs_crawler.worker.app import send_model_job, use_broker_from_settings
 
 
 def pending_chunks(

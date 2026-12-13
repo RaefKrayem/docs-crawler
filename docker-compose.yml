@@ -19,6 +19,7 @@ x-app: &app
     TESTSITE_URL: http://testsite:8000
     TESTSITE_REQUESTS_PER_SECOND: ${TESTSITE_REQUESTS_PER_SECOND:-20}
     CRAWLER_MAX_ATTEMPTS: ${CRAWLER_MAX_ATTEMPTS:-4}
+    INDEX_SITES: ${INDEX_SITES-python_docs,devdocs,mdn}
     BROWSER_URL: ws://browser:3000/
 
 # Phase 2 model settings, only for the services that call the models (api, model-worker).

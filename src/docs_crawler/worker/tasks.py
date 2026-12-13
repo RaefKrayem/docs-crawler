@@ -1,6 +1,7 @@
 """The crawl task: one message on the queue is one URL to crawl."""
 
 import logging
+import uuid
 from dataclasses import asdict
 from functools import cache
 from typing import TypeIs, get_args
@@ -27,7 +28,8 @@ from docs_crawler.crawler.sites import site_configs
 from docs_crawler.db.models import CrawlMode
 from docs_crawler.db.session import create_db_engine, create_session_factory
 from docs_crawler.processing.clean import Site
-from docs_crawler.worker.app import app
+from docs_crawler.rag.indexing import index_job
+from docs_crawler.worker.app import app, send_model_job
 
 TASK_NAME = "docs_crawler.crawl_page"
 logger = logging.getLogger(__name__)
@@ -88,6 +90,11 @@ def send_job(job: CrawlJob, delay_seconds: float = 0) -> None:
         crawl_page_task.apply_async(kwargs=asdict(job))
 
 
+def send_index_job(document_id: uuid.UUID, url: str) -> None:
+    """Queue a new document version's index job for the model workers."""
+    send_model_job(index_job(document_id, url))
+
+
 @cache
 def worker_deps() -> PipelineDeps:
     """Connections a worker process opens once and reuses for every job.
@@ -114,4 +121,6 @@ def worker_deps() -> PipelineDeps:
             if settings.browser_url
             else None
         ),
+        send_index=send_index_job,
+        index_sites=frozenset(settings.index_sites),
     )

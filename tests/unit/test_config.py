@@ -24,6 +24,8 @@ OPTIONAL = [
     "LLM_EXTRACT_MODEL",
     "EMBED_MODEL",
     "MODEL_REQUESTS_PER_MINUTE",
+    "ANSWER_MAX_DISTANCE",
+    "INDEX_SITES",
 ]
 
 
@@ -210,4 +212,31 @@ def test_the_qwen_url_must_be_http_and_loses_its_trailing_slash(
     get_settings.cache_clear()
     monkeypatch.setenv("QWEN_BASE_URL", "ftp://qwen.example/v1")
     with pytest.raises(SettingsError, match="QWEN_BASE_URL"):
+        get_settings()
+
+
+@pytest.mark.usefixtures("valid_env")
+def test_index_sites_default_to_the_documentation_sites() -> None:
+    assert get_settings().index_sites == ("python_docs", "devdocs", "mdn")
+
+
+@pytest.mark.usefixtures("valid_env")
+@pytest.mark.parametrize(
+    ("value", "sites"),
+    [
+        ("mdn, testsite,mdn", ("mdn", "testsite")),
+        ("", ()),
+    ],
+)
+def test_index_sites_are_read_as_a_comma_separated_list(
+    monkeypatch: pytest.MonkeyPatch, value: str, sites: tuple[str, ...]
+) -> None:
+    monkeypatch.setenv("INDEX_SITES", value)
+    assert get_settings().index_sites == sites
+
+
+@pytest.mark.usefixtures("valid_env")
+def test_an_unknown_index_site_is_refused_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INDEX_SITES", "mdn,wikipedia")
+    with pytest.raises(SettingsError, match=r"unknown site.*wikipedia"):
         get_settings()

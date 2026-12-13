@@ -14,6 +14,7 @@ from celery.signals import celeryd_init
 
 from docs_crawler.config import SettingsError, get_settings
 from docs_crawler.db.models import MODEL_JOB_KINDS
+from docs_crawler.llm.jobs import ModelJob
 
 # httpx2 logs every request at INFO; the pipeline already logs one line per page with its
 # status, so the worker log stays one line per page.
@@ -52,6 +53,18 @@ def use_broker_from_settings() -> None:
     broker instead of failing.
     """
     app.conf.update(broker_url=get_settings().broker_url)
+
+
+def send_model_job(job: ModelJob, delay_seconds: float = 0) -> None:
+    """Queue the job's task on the job kind's queue, after `delay_seconds`.
+
+    Sent by task name, so the API can queue jobs without importing the model tasks.
+    """
+    kwargs = {**job.args, "attempt": job.attempt}
+    if delay_seconds > 0:
+        app.send_task(job.task, kwargs=kwargs, queue=job.kind, countdown=delay_seconds)
+    else:  # no countdown at all: a countdown of 0 would still mark it as a delayed job
+        app.send_task(job.task, kwargs=kwargs, queue=job.kind)
 
 
 @celeryd_init.connect

@@ -23,8 +23,7 @@ from docs_crawler.llm.jobs import ModelJobDeps
 from docs_crawler.llm.qwen import QwenEmbedder, make_client
 from docs_crawler.llm.ratelimit import ModelRateLimit
 from docs_crawler.llm.recording import DatabaseRecorder
-from docs_crawler.worker.app import use_broker_from_settings
-from docs_crawler.worker.model_tasks import send_model_job
+from docs_crawler.worker.app import send_model_job, use_broker_from_settings
 from docs_crawler.worker.tasks import worker_deps
 
 API_PREFIX = "/api"

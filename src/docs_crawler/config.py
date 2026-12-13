@@ -5,9 +5,12 @@ what a developer's `.env` says. See `.env.example` for every setting.
 """
 
 from functools import lru_cache
+from typing import Annotated, get_args
 
 from pydantic import Field, SecretStr, ValidationError, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+from docs_crawler.processing.clean import Site
 
 # The only driver installed is psycopg 3. A plain "postgresql://" URL makes SQLAlchemy load
 # psycopg2, which fails later with a confusing import error, so it is rejected up front.
@@ -63,6 +66,23 @@ class Settings(BaseSettings):
     # A question is refused without asking the model when even its closest chunk is
     # further than this (cosine distance, 0 to 2). Tuned on the evaluation questions.
     answer_max_distance: float = Field(default=0.5, gt=0, le=2)
+    # Sites whose new page versions the crawl workers send to be indexed (chunked and
+    # embedded) as soon as they are saved, comma-separated; empty: none. The testsite's
+    # made-up pages are left out unless a demo adds it.
+    index_sites: Annotated[tuple[Site, ...], NoDecode] = ("python_docs", "devdocs", "mdn")
+
+    @field_validator("index_sites", mode="before")
+    @classmethod
+    def _split_sites(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        sites = [site.strip() for site in value.split(",") if site.strip()]
+        unknown = sorted(set(sites) - set(get_args(Site)))
+        if unknown:
+            raise ValueError(
+                f"unknown site(s) {', '.join(unknown)}; use {', '.join(get_args(Site))}"
+            )
+        return tuple(dict.fromkeys(sites))
 
     @field_validator("qwen_api_key")
     @classmethod

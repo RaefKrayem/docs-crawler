@@ -7,6 +7,9 @@
    the job goes back to the queue with a delay instead of holding the worker.
 3. In ONE transaction: the answer, the document (or the reason it was rejected), its
    links, the Phase 2 outbox event and the crawl's counters. Either all are saved or none.
+   After the commit, a new version of a site in `index_sites` is sent to be indexed. If
+   the worker dies before sending, the outbox event stays unprocessed and
+   `python -m docs_crawler.index_pending` sends it.
 4. Queue the page's links that are in scope, allowed by robots.txt, and not queued yet.
 5. Mark the URL done; when nothing is left, mark the crawl finished.
 
@@ -22,6 +25,7 @@ failure that will not pass, the URL becomes a dead letter an admin can retry.
 import logging
 import random
 import time
+import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
@@ -155,6 +159,9 @@ class PipelineDeps:
     user_agent: str  # the name robots.txt rules are matched against
     retry: RetryPolicy = field(default_factory=RetryPolicy)
     browser: Renderer | None = None  # for render="browser" sites only
+    # Queues the index job of a new version (document id, URL); None: nothing is indexed.
+    send_index: Callable[[uuid.UUID, str], None] | None = None
+    index_sites: frozenset[Site] = frozenset()  # sites whose new versions are indexed
 
 
 # Checks a job read back from JSON (a dead letter's payload) before it is sent again.
@@ -314,13 +321,21 @@ def crawl_page(job: CrawlJob, deps: PipelineDeps) -> PageResult:
         first = save_fetch(session, crawl_id=job.crawl_id, page_id=page_id, result=answer)
         if first:
             update_page_after_fetch(session, page_id, answer)
-            outcome = _save_content(session, job, page_id, answer, links, latest)
+            outcome, new_version = _save_content(session, job, page_id, answer, links, latest)
             # A removed page is an answer too: the site told us the page is gone.
             ok = answer.status < 400 or answer.status in GONE_STATUSES
             count_fetch(session, job.crawl_id, ok=ok)
     if not first:  # another copy of this job saved its answer while we were fetching
         return _finish(job, deps, Outcome.RERUN, answer.status, links, rerun=True)
+    if new_version is not None:
+        _send_to_index(job, deps, new_version)
     return _finish(job, deps, outcome, answer.status, links, rerun=False)
+
+
+def _send_to_index(job: CrawlJob, deps: PipelineDeps, document_id: uuid.UUID) -> None:
+    """Queue the new version's index job, after the commit so the job finds the row."""
+    if deps.send_index is not None and job.site in deps.index_sites:
+        deps.send_index(document_id, job.url)
 
 
 def _fetch_page(job: CrawlJob, deps: PipelineDeps, headers: dict[str, str] | None) -> FetchResult:
@@ -344,8 +359,9 @@ def _save_content(
     answer: FetchResult,
     links: list[Link],
     latest: LatestVersion | None,
-) -> Outcome:
-    """Compare the answer with the stored version and store what is new; say what happened.
+) -> tuple[Outcome, uuid.UUID | None]:
+    """Compare the answer with the stored version and store what is new; say what happened,
+    and give the id of the new version, if one was saved.
 
     Only changed content makes a new version; old versions are kept. A page that changes
     back to an older content is not stored again: each content is kept once per page,
@@ -353,21 +369,21 @@ def _save_content(
     """
     if answer.status in GONE_STATUSES:
         mark_page_removed(session, page_id, answer.fetched_at)
-        return Outcome.REMOVED
+        return Outcome.REMOVED, None
     if answer.status == NOT_MODIFIED and latest is not None:
-        return Outcome.NOT_MODIFIED
+        return Outcome.NOT_MODIFIED, None
     if not 200 <= answer.status < 300:
-        return Outcome.HTTP_ERROR
+        return Outcome.HTTP_ERROR, None
     if answer.html is None:
-        return Outcome.NOT_HTML
+        return Outcome.NOT_HTML, None
     try:
         page = clean_html(answer.html, job.site)
     except ContentNotFoundError as error:
-        return _reject(session, job, str(error))
+        return _reject(session, job, str(error)), None
     new_hash = content_hash(page.title, page.blocks)
     decision = decide(answer.status, new_hash, latest.content_hash if latest else None)
     if decision is ChangeDecision.UNCHANGED:
-        return Outcome.UNCHANGED
+        return Outcome.UNCHANGED, None
     document = build_document(
         url=job.url,
         site=job.site,
@@ -378,15 +394,15 @@ def _save_content(
         version=1 if latest is None else latest.version + 1,
     )
     if isinstance(document, Rejection):
-        return _reject(session, job, document.reason)
+        return _reject(session, job, document.reason), None
     if not save_document(session, page_id, document):
-        return Outcome.UNCHANGED  # an older version holds this content already
+        return Outcome.UNCHANGED, None  # an older version holds this content already
     save_links(session, document.id, links)
     if decision is ChangeDecision.NEW:
         add_document_event(session, document.id, "created")
-        return Outcome.SAVED
+        return Outcome.SAVED, document.id
     add_document_event(session, document.id, "changed")
-    return Outcome.CHANGED
+    return Outcome.CHANGED, document.id
 
 
 def _reject(session: Session, job: CrawlJob, reason: str) -> Outcome:
