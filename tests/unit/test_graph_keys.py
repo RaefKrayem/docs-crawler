@@ -54,6 +54,7 @@ def test_names_become_keys(
         ("html_element", "<Dialog>", "html_element:dialog"),
         ("http_header", "Retry-After", "http_header:retry-after"),
         ("http_status", "429", "http_status:429"),
+        ("http_status", "429 Too Many Requests", "http_status:429 too many requests"),
     ],
 )
 def test_web_features_are_keyed_by_kind(kind: str, name: str, key: str) -> None:
@@ -75,6 +76,8 @@ def test_case_is_kept_in_code_names() -> None:
         ("Version", "the latest release", "python", {}),
         ("Version", "5", "html", {}),  # HTML has no versions in the ontology
         ("WebFeature", "dialog", "html", {"kind": "css_property"}),
+        ("WebFeature", "JSON double-quoted strings", "html", {"kind": "html_attribute"}),
+        ("WebFeature", "RFC 7159", "http", {"kind": "http_status"}),
         ("Language", "Rust", None, {}),
         ("Concept", "  ", None, {}),
     ],

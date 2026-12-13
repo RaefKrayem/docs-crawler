@@ -42,67 +42,70 @@ class EdgeMention:
     strength: int | None = None  # 1-10 from the LLM; None for facts made by code
 
 
+NodeKey = tuple[str, str]  # (type, key)
+EdgeKey = tuple[str, NodeKey, NodeKey, tuple[tuple[str, str], ...]]  # props sorted
+
+
 @dataclass
-class _ChunkWriter:
-    session: Session
-    chunk: Chunk
-    node_ids: dict[tuple[str, str], int] = field(default_factory=dict)
+class _ChunkFacts:
+    """Everything one chunk says, gathered before anything is written.
 
-    def node(self, mention: NodeMention) -> int:
+    The rows are then written in one fixed order: nodes, aliases and edges, each sorted
+    by key. Two workers that write the same nodes (`python`, `json`) at once then wait for
+    each other instead of deadlocking, which they could if each wrote in its own order.
+    """
+
+    nodes: dict[NodeKey, NodeMention] = field(default_factory=dict)  # first mention
+    aliases: set[tuple[NodeKey, str]] = field(default_factory=set)
+    edges: dict[EdgeKey, EdgeMention] = field(default_factory=dict)  # first mention
+
+    def add_node(self, mention: NodeMention) -> None:
         ref = mention.node
-        node_id = self.node_ids.get((ref.type, ref.key))
-        if node_id is None:
-            node_id = _upsert_node(self.session, ref)
-            self.node_ids[(ref.type, ref.key)] = node_id
-            self.evidence(node_id=node_id, span=mention.span, description=mention.description)
-            for edge_type, target in structural_edges(ref):
-                self.edge(EdgeMention(edge_type, ref, target, mention.span))
-        for alias in {ref.name, mention.alias.strip()} - {""}:
-            self.session.execute(
-                insert(KgAlias).values(node_id=node_id, alias=alias).on_conflict_do_nothing()
-            )
-        return node_id
+        key = (ref.type, ref.key)
+        self.aliases.update((key, alias) for alias in {ref.name, mention.alias.strip()} - {""})
+        if key in self.nodes:
+            return
+        self.nodes[key] = mention
+        for edge_type, target in structural_edges(ref):
+            self.add_edge(EdgeMention(edge_type, ref, target, mention.span))
 
-    def edge(self, mention: EdgeMention) -> None:
+    def add_edge(self, mention: EdgeMention) -> None:
         source, target = mention.source, mention.target
         if not edge_allowed(mention.type, source.type, target.type):
             raise EdgeRuleError(f"{mention.type} may not go from {source.type} to {target.type}")
         if (source.type, source.key) == (target.type, target.key):
             raise EdgeRuleError(f"{mention.type} from {source.key} to itself")
-        src_id = self.node(NodeMention(source, source.name, mention.span))
-        dst_id = self.node(NodeMention(target, target.name, mention.span))
-        edge_id = _upsert_edge(self.session, mention.type, src_id, dst_id, mention.props)
-        self.evidence(
-            edge_id=edge_id,
-            span=mention.span,
-            description=mention.description,
-            strength=mention.strength,
+        self.add_node(NodeMention(source, source.name, mention.span))
+        self.add_node(NodeMention(target, target.name, mention.span))
+        key = (
+            mention.type,
+            (source.type, source.key),
+            (target.type, target.key),
+            tuple(sorted(mention.props.items())),
         )
+        self.edges.setdefault(key, mention)
 
-    def evidence(
-        self,
-        *,
-        span: str,
-        description: str | None,
-        node_id: int | None = None,
-        edge_id: int | None = None,
-        strength: int | None = None,
-    ) -> None:
-        self.session.execute(
-            insert(KgEvidence)
-            .values(
-                node_id=node_id,
-                edge_id=edge_id,
-                document_id=self.chunk.document_id,
-                document_version=self.chunk.version,
-                chunk_id=self.chunk.id,
-                source_url=self.chunk.url,
-                span=span,
-                description=description,
-                strength=strength,
+    def write(self, session: Session, chunk: Chunk) -> None:
+        node_ids = {key: _upsert_node(session, self.nodes[key].node) for key in sorted(self.nodes)}
+        for key, alias in sorted(self.aliases):
+            session.execute(
+                insert(KgAlias).values(node_id=node_ids[key], alias=alias).on_conflict_do_nothing()
             )
-            .on_conflict_do_nothing()
-        )
+        edge_ids = {
+            key: _upsert_edge(session, key[0], node_ids[key[1]], node_ids[key[2]], dict(key[3]))
+            for key in sorted(self.edges)
+        }
+        for key, node in self.nodes.items():
+            _add_evidence(session, chunk, node.span, node.description, node_id=node_ids[key])
+        for edge_key, edge in self.edges.items():
+            _add_evidence(
+                session,
+                chunk,
+                edge.span,
+                edge.description,
+                edge_id=edge_ids[edge_key],
+                strength=edge.strength,
+            )
 
 
 def store_facts(
@@ -115,14 +118,15 @@ def store_facts(
 
     The ends of an edge are written too, if `nodes` does not list them, and so are the
     edges that follow from a node's key (PART_OF its language, DEFINED_IN its parent
-    module). Raises EdgeRuleError for an edge the ontology does not allow; check edges
-    before calling, since nothing of a failed call should be kept.
+    module). Raises EdgeRuleError, before writing anything, for an edge the ontology does
+    not allow.
     """
-    writer = _ChunkWriter(session, chunk)
+    facts = _ChunkFacts()
     for node in nodes:
-        writer.node(node)
+        facts.add_node(node)
     for edge in edges:
-        writer.edge(edge)
+        facts.add_edge(edge)
+    facts.write(session, chunk)
 
 
 def delete_chunk_evidence(session: Session, chunk_id: int) -> None:
@@ -146,7 +150,7 @@ def _upsert_node(session: Session, ref: NodeRef) -> int:
 
 
 def _upsert_edge(
-    session: Session, edge_type: EdgeType, src_id: int, dst_id: int, props: dict[str, str]
+    session: Session, edge_type: str, src_id: int, dst_id: int, props: dict[str, str]
 ) -> int:
     inserted = session.execute(
         insert(KgEdge)
@@ -166,3 +170,30 @@ def _upsert_edge(
             KgEdge.props == props,
         )
     ).scalar_one()
+
+
+def _add_evidence(
+    session: Session,
+    chunk: Chunk,
+    span: str,
+    description: str | None,
+    *,
+    node_id: int | None = None,
+    edge_id: int | None = None,
+    strength: int | None = None,
+) -> None:
+    session.execute(
+        insert(KgEvidence)
+        .values(
+            node_id=node_id,
+            edge_id=edge_id,
+            document_id=chunk.document_id,
+            document_version=chunk.version,
+            chunk_id=chunk.id,
+            source_url=chunk.url,
+            span=span,
+            description=description,
+            strength=strength,
+        )
+        .on_conflict_do_nothing()
+    )

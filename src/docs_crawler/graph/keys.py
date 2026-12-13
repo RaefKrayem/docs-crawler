@@ -131,6 +131,9 @@ def version_number(text: str, language: Language) -> str:
     raise InvalidNameError(f"{text!r} is not a {language} version")
 
 
+HTTP_STATUS: Final = re.compile(r"[1-5]\d\d\b")  # "429", "429 too many requests"
+
+
 def web_feature(text: str, props: dict[str, str]) -> NodeRef:
     kind = props.get("kind", "")
     if kind not in WEB_FEATURE_KINDS:
@@ -138,6 +141,12 @@ def web_feature(text: str, props: dict[str, str]) -> NodeRef:
     name = text.lower().strip("<>/ ") if kind == "html_element" else text.lower()
     if not name:
         raise InvalidNameError(f"web feature {text!r} has an empty name")
+    # Elements, attributes, headers and methods are single words; a status has its phrase
+    # ("429 Too Many Requests"). A phrase of another kind is a description, not a feature.
+    if kind != "http_status" and any(char.isspace() for char in name):
+        raise InvalidNameError(f"{kind} {text!r} has spaces, so it is no such name")
+    if kind == "http_status" and not HTTP_STATUS.match(name):
+        raise InvalidNameError(f"http_status {text!r} does not start with a status code")
     return NodeRef("WebFeature", f"{kind}:{name}", name, props)
 
 

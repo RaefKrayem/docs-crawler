@@ -129,7 +129,13 @@ def test_a_span_across_a_line_break_still_matches() -> None:
         (
             [LOADS],
             [edge("RAISES", ("Function", "json.loads"), ("Class", "TypeError"))],
-            "is not a node of this chunk",
+            "is not a node or a name in the chunk text",
+        ),
+        ([node("Module", "Python", "json")], [], "is a language"),
+        (
+            [],
+            [edge("USES_CONCEPT", ("Module", "Python"), ("Concept", "JSON document"))],
+            "is a language",
         ),
         (
             [ERROR],
@@ -172,3 +178,22 @@ def test_only_raises_keeps_a_condition() -> None:
     added_in = edge("ADDED_IN", ("Function", "json.loads"), ("Version", "3.12"), span="json")
     checked = check([LOADS, added], [added_in.model_copy(update={"condition": "x"})])
     assert checked.edges[0].props == {}
+
+
+def test_an_edge_end_left_out_of_the_nodes_is_kept_if_the_text_names_it() -> None:
+    raises = edge("RAISES", ("Function", "json.loads"), ("Class", "JSONDecodeError"))
+    checked = check([], [raises])  # neither end listed: both are written in the text
+    assert checked.rejections == []
+    assert (checked.edges[0].source.key, checked.edges[0].target.key) == (
+        "python:json.loads",
+        "python:JSONDecodeError",
+    )
+
+
+def test_an_edge_end_is_kept_if_the_text_names_it_without_its_module() -> None:
+    text = "Path.stat() returns information about this path."
+    nodes = [node("Function", "Path.stat()", "Path.stat() returns", function_kind="method")]
+    method_of = edge("METHOD_OF", ("Function", "Path.stat()"), ("Class", "pathlib.Path"), span=text)
+    checked = check_answer(Extraction(nodes=nodes, edges=[method_of]), text, "python")
+    assert checked.rejections == []
+    assert checked.edges[0].target.key == "python:pathlib.Path"

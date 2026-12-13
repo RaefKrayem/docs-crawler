@@ -14,7 +14,7 @@ from docs_crawler.graph.ontology import WebFeatureKind
 
 # Raised whenever the prompt or the answer shape changes: cached answers of an older
 # prompt are then not reused.
-PROMPT_VERSION: Final = 1
+PROMPT_VERSION: Final = 2
 
 ExtractedNodeType = Literal["Module", "Class", "Function", "WebFeature", "Version", "Concept"]
 ExtractedEdgeType = Literal[

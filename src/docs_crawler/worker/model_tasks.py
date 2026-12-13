@@ -1,6 +1,8 @@
 """Phase 2 model jobs: the tasks on the model queues, and sending jobs to them.
 
-Only the model-worker service reads these queues (index, extract, ask).
+Only the model-worker service reads these queues (index, extract, ask). It may run its
+jobs in threads (MODEL_WORKER_POOL=threads): the jobs mostly wait for the model, and the
+cached clients below (connection pools, HTTP and Redis clients) are thread-safe.
 """
 
 import logging
@@ -13,8 +15,9 @@ from sqlalchemy.orm import Session, sessionmaker
 from docs_crawler.config import get_settings
 from docs_crawler.crawler.ratelimit import RateLimiter
 from docs_crawler.db.session import create_db_engine, create_session_factory
+from docs_crawler.graph.extraction import EXTRACT_TASK, ExtractDeps, extract_chunk, extract_job
 from docs_crawler.llm.jobs import ModelJob, ModelJobDeps, give_up, run_model_job
-from docs_crawler.llm.qwen import QwenEmbedder, make_client
+from docs_crawler.llm.qwen import QwenChatModel, QwenEmbedder, make_client
 from docs_crawler.llm.ratelimit import ModelRateLimit
 from docs_crawler.llm.recording import DatabaseRecorder
 from docs_crawler.rag.indexing import INDEX_TASK, IndexDeps, index_document, index_job
@@ -61,6 +64,27 @@ def index_document_task(document_id: str, url: str, attempt: int = 0) -> str:
         return str(give_up(job, deps, error))
 
 
+@app.task(
+    name=EXTRACT_TASK,
+    autoretry_for=INFRA_ERRORS,  # also a deadlock: the retry finds the answer in the cache
+    retry_backoff=True,
+    retry_backoff_max=300,
+    retry_jitter=True,
+    max_retries=None,
+)
+def extract_chunk_task(chunk_id: int, url: str, attempt: int = 0) -> str:
+    """Extract the facts of one chunk; the arguments come from `extract_job`."""
+    job = extract_job(chunk_id, url, attempt)
+    deps = job_deps()
+    try:
+        return str(run_model_job(job, deps, lambda: extract_chunk(chunk_id, extract_deps())))
+    except INFRA_ERRORS:
+        raise
+    except Exception as error:  # the task boundary: nothing above it can do better
+        logger.exception("extract %s failed unexpectedly", job.key)
+        return str(give_up(job, deps, error))
+
+
 @cache
 def session_factory() -> sessionmaker[Session]:
     """One connection pool per worker process, opened by its first job (after the fork)."""
@@ -75,11 +99,30 @@ def job_deps() -> ModelJobDeps:
 @cache
 def index_deps() -> IndexDeps:
     settings = get_settings()
-    redis = Redis.from_url(settings.redis_url, decode_responses=True)
     embedder = QwenEmbedder(
         make_client(settings.qwen_api_key, settings.qwen_base_url),
         settings.embed_model,
         DatabaseRecorder(session_factory()),
-        throttle=ModelRateLimit(RateLimiter(redis), settings.model_requests_per_minute),
+        throttle=model_throttle(),
     )
     return IndexDeps(session_factory(), embedder)
+
+
+@cache
+def extract_deps() -> ExtractDeps:
+    settings = get_settings()
+    chat = QwenChatModel(
+        make_client(settings.qwen_api_key, settings.qwen_base_url),
+        settings.llm_extract_model,
+        DatabaseRecorder(session_factory()),
+        throttle=model_throttle(),
+    )
+    return ExtractDeps(session_factory(), chat)
+
+
+@cache
+def model_throttle() -> ModelRateLimit:
+    """The shared requests-per-minute limit, for every model call of this worker."""
+    settings = get_settings()
+    redis = Redis.from_url(settings.redis_url, decode_responses=True)
+    return ModelRateLimit(RateLimiter(redis), settings.model_requests_per_minute)
