@@ -92,7 +92,7 @@ class _ChunkFacts:
                 insert(KgAlias).values(node_id=node_ids[key], alias=alias).on_conflict_do_nothing()
             )
         edge_ids = {
-            key: _upsert_edge(session, key[0], node_ids[key[1]], node_ids[key[2]], dict(key[3]))
+            key: upsert_edge(session, key[0], node_ids[key[1]], node_ids[key[2]], dict(key[3]))
             for key in sorted(self.edges)
         }
         for key, node in self.nodes.items():
@@ -149,7 +149,7 @@ def _upsert_node(session: Session, ref: NodeRef) -> int:
     ).scalar_one()
 
 
-def _upsert_edge(
+def upsert_edge(
     session: Session, edge_type: str, src_id: int, dst_id: int, props: dict[str, str]
 ) -> int:
     inserted = session.execute(

@@ -55,6 +55,12 @@ model, so for the full run one container can make many at once with threads: set
 `MODEL_WORKER_POOL=threads` and `MODEL_WORKER_CONCURRENCY=16` in `.env` and raise
 `MODEL_REQUESTS_PER_MINUTE` within your account's limit.
 
+Entity resolution: after an extraction run, `docker compose exec api python -m
+docs_crawler.resolve_entities` joins short names to their full names (`loads` on the `json`
+page becomes `json.loads`; the merge rules are in `graph/ontology.md`) and writes every
+merge to the merge log (`kg_merge`). `graph/chains.sql` checks that the ontology's example
+chains are connected; `graph/merge-check.md` is the hand check of 20 merges.
+
 ## Prerequisites
 
 - Git

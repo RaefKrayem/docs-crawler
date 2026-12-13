@@ -487,6 +487,37 @@ class KgEvidence(Base):
     created_at: Mapped[datetime] = created_now()
 
 
+MERGE_RULES: Final = (1, 2)
+
+
+class KgMerge(Base):
+    """The merge log: a name from the docs that entity resolution joined to a node.
+
+    Rule 1 (same type and key) joins names when facts are written; its rows are the
+    aliases that differ from the node's name, with no chunk. Rule 2 (a short name on its
+    module's page) moves one chunk's mention of a short-name node to the full-name node;
+    its rows name that chunk and the short node's key. See graph/ontology.md.
+    """
+
+    __tablename__ = "kg_merge"
+    __table_args__ = (
+        UniqueConstraint(
+            "rule", "alias", "into_node_id", "chunk_id", postgresql_nulls_not_distinct=True
+        ),
+        CheckConstraint(f"rule IN {MERGE_RULES}", name="rule"),
+    )
+
+    id: Mapped[int] = bigint_id()
+    rule: Mapped[int]
+    alias: Mapped[str] = mapped_column(Text)  # the name as written in the docs
+    from_key: Mapped[str | None] = mapped_column(Text)  # rule 2: the short node's key
+    into_node_id: Mapped[int] = mapped_column(
+        ForeignKey("kg_node.id", ondelete="CASCADE"), index=True
+    )
+    chunk_id: Mapped[int | None] = mapped_column(ForeignKey("chunks.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = created_now()
+
+
 class ExtractionCache(Base):
     """A checked extraction answer by chunk text, so the same text is never paid for twice."""
 

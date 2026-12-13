@@ -33,8 +33,12 @@ node and edge types below; a free-form type is rejected and logged.
 
 1. **Exact key**: two mentions with the same type and the same identity key are one node.
 2. **Short name on its own page**: a short name (`loads`) found on a page whose module is
-   `json` merges with `python:json.loads` when exactly one Function or Class in that module
-   has that short name. Merges by this looser rule are always part of the hand check.
+   `json` merges with `python:json.loads` when exactly one Function or Class of the same
+   type in that module has that short name. A page with no `module` site field
+   (`asyncio-task.html`, the howtos, DevDocs) uses the modules its chunk names instead
+   (`asyncio.create_task` names `asyncio`). The merge is per chunk, not per node (`open` on
+   the `os` page is `os.open`, elsewhere the built-in), and Python built-in names are never
+   merged. Merges by this looser rule are part of the hand check.
 
 Every name that differs from the key, as written in the docs, is kept as an alias
 (`kg_alias`). The merge log records which rule merged each name.
