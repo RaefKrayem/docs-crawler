@@ -114,7 +114,7 @@ def _searchable(statement: Select[Any], site: Site | None, chunker: Chunker) -> 
     return statement if site is None else statement.where(Chunk.site == site)
 
 
-def keyword_statement(question: str, site: Site | None, chunker: Chunker) -> Select[Any]:
+def _keyword_statement(question: str, site: Site | None, chunker: Chunker) -> Select[Any]:
     """The ids of the top keyword matches, best first."""
     query = any_word(question)
     statement = (
@@ -137,7 +137,7 @@ def any_word(question: str) -> ColumnElement[Any]:
     return cast(func.replace(all_words, " & ", " | "), TSQUERY)
 
 
-def vector_statement(vector: list[float], site: Site | None, chunker: Chunker) -> Select[Any]:
+def _vector_statement(vector: list[float], site: Site | None, chunker: Chunker) -> Select[Any]:
     """The ids and cosine distances of the nearest vectors."""
     distance = Chunk.embedding.cosine_distance(vector)
     statement = (
@@ -152,7 +152,7 @@ def vector_statement(vector: list[float], site: Site | None, chunker: Chunker) -
 def _keyword_ranking(
     session: Session, question: str, site: Site | None, chunker: Chunker
 ) -> list[int]:
-    return list(session.scalars(keyword_statement(question, site, chunker)))
+    return list(session.scalars(_keyword_statement(question, site, chunker)))
 
 
 def _vector_ranking(
@@ -163,7 +163,7 @@ def _vector_ranking(
     # An iterative scan keeps searching until 50 rows pass the filters; "relaxed" order
     # may swap close neighbours, so the rows are sorted again below.
     session.execute(text(ITERATIVE_SCAN))
-    rows = session.execute(vector_statement(vector, site, chunker)).all()
+    rows = session.execute(_vector_statement(vector, site, chunker)).all()
     return [row.id for row in sorted(rows, key=lambda row: (row.distance, row.id))]
 
 
