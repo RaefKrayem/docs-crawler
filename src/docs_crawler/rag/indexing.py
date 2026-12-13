@@ -9,12 +9,16 @@ Safe to run twice, and in any order across versions:
   runs is skipped: it can never be current again, so embedding it would only cost money
   (its content stays in `documents`). If a newer version arrives while a job embeds, the
   job still stores its chunks, as not current.
+
+When the version becomes current, the same transaction removes the facts of the page's
+older versions from the knowledge graph (graph/updates.py); after the commit, the new
+version's section chunks are sent to be extracted, if `send_extract` is set.
 """
 
 import hashlib
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -32,6 +36,8 @@ from docs_crawler.db.models import (
     ModelJobKind,
     Page,
 )
+from docs_crawler.graph.extraction import EXTRACTED_CHUNKER, is_index_page
+from docs_crawler.graph.updates import drop_old_version_facts
 from docs_crawler.llm.interface import Embedder
 from docs_crawler.llm.jobs import ModelJob
 from docs_crawler.processing.blocks import Block
@@ -53,6 +59,8 @@ class DocumentNotFoundError(LookupError):
 class IndexDeps:
     session_factory: sessionmaker[Session]
     embedder: Embedder
+    # Queues the extract job of a chunk (id, URL); None: the graph is not updated.
+    send_extract: Callable[[int, str], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -109,6 +117,16 @@ def index_document(document_id: uuid.UUID, deps: IndexDeps) -> IndexResult:
             _store_chunks(session, source, cached, current=current)
         if current:
             _retire_older_chunks(session, source.page_id, source.version)
+            dropped = drop_old_version_facts(session, source.page_id, source.version)
+            if dropped.evidence:
+                logger.info(
+                    "document %s v%s: dropped %s old proofs, %s edges and %s nodes",
+                    document_id,
+                    source.version,
+                    dropped.evidence,
+                    dropped.edges,
+                    dropped.nodes,
+                )
         _mark_processed(session, document_id)
     logger.info(
         "document %s v%s: %s chunks, %s texts embedded, %s",
@@ -118,7 +136,29 @@ def index_document(document_id: uuid.UUID, deps: IndexDeps) -> IndexResult:
         len(missing),
         "current" if current else "replaced while indexing",
     )
+    if current:
+        _send_to_extract(document_id, deps)
     return IndexResult(chunks=len(source.chunks), embedded=len(missing), current=current)
+
+
+def _send_to_extract(document_id: uuid.UUID, deps: IndexDeps) -> None:
+    """Queue the version's section chunks not extracted yet (index pages have no facts)."""
+    if deps.send_extract is None:
+        return
+    with deps.session_factory() as session:
+        chunks = session.execute(
+            select(Chunk.id, Chunk.url)
+            .where(
+                Chunk.document_id == document_id,
+                Chunk.chunker == EXTRACTED_CHUNKER,
+                Chunk.is_current,
+                Chunk.extracted_at.is_(None),
+            )
+            .order_by(Chunk.position)
+        ).all()
+    for chunk_id, url in chunks:
+        if not is_index_page(url):
+            deps.send_extract(chunk_id, url)
 
 
 def text_hash(text: str) -> str:

@@ -127,7 +127,7 @@ def test_edge_endpoints_follow_the_ontology() -> None:
         ("mdn", {"section": "Web/HTML/Guides"}, "html"),
         ("mdn", {"section": "Web/HTTP"}, "http"),
         ("mdn", {"section": "Web/CSS"}, None),
-        ("testsite", {}, None),
+        ("testsite", {}, "python"),
     ],
 )
 def test_page_language_comes_from_site_fields(

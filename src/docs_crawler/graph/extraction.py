@@ -199,7 +199,12 @@ def _replace_facts(
     session: Session, chunk_id: int, site_fields: Mapping[str, str], checked: CheckedFacts
 ) -> None:
     """What the chunk says now replaces what it said before, all in one transaction."""
-    chunk = session.get_one(Chunk, chunk_id)
+    chunk = session.get_one(Chunk, chunk_id, with_for_update=True)
+    if not chunk.is_current:
+        # A newer version was indexed while the model answered: its facts are outdated.
+        logger.info("chunk %s: replaced while extracting, facts not stored", chunk_id)
+        _mark_extracted(session, chunk.id)
+        return
     delete_chunk_evidence(session, chunk.id)
     session.execute(delete(RejectedExtraction).where(RejectedExtraction.chunk_id == chunk.id))
     if chunk.position == 0:  # the page's site-field facts are evidence of its first chunk

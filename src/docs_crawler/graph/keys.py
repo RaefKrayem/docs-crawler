@@ -49,8 +49,11 @@ class NodeRef:
 
 
 def page_language(site: Site, site_fields: Mapping[str, str]) -> Language | None:
-    """The language a page documents, from its site and Phase 1 site fields."""
-    if site == "python_docs":
+    """The language a page documents, from its site and Phase 1 site fields.
+
+    The testsite's demo pages are copies of Python docs pages (the graph-update demo).
+    """
+    if site in ("python_docs", "testsite"):
         return "python"
     if site == "devdocs":
         slug = site_fields.get("doc_slug", "")

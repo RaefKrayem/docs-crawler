@@ -6,7 +6,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from docs_crawler.db.models import (
@@ -238,6 +238,23 @@ def test_chunks_not_to_extract_are_marked_done_without_a_call(
     assert evidence_of(session, chunk) == []
     session.refresh(chunk)
     assert chunk.extracted_at is not None
+
+
+def test_a_chunk_replaced_while_the_model_answers_stores_no_facts(session: Session) -> None:
+    chunk = save_chunk(session)
+
+    class ReplacedDuringCall(FakeChat):
+        """The index job makes a newer version current while the model is answering."""
+
+        def structured(self, purpose: str, system: str, user: str, schema: type[Any]) -> Any:
+            session.execute(update(Chunk).where(Chunk.id == chunk.id).values(is_current=False))
+            return super().structured(purpose, system, user, schema)
+
+    extract_chunk(chunk.id, deps_for(session, ReplacedDuringCall(GOOD)))
+
+    session.expire_all()
+    assert evidence_of(session, chunk) == []
+    assert session.get_one(Chunk, chunk.id).extracted_at is not None
 
 
 def test_an_unknown_chunk_is_an_error(session: Session) -> None:
