@@ -28,7 +28,13 @@ from docs_crawler.processing.blocks import Block, ParagraphBlock
 from docs_crawler.processing.clean import Site
 from docs_crawler.processing.hashing import content_hash
 from docs_crawler.processing.schema import CleanDocument, document_id
-from docs_crawler.rag.search import TERM_COUNTS, TermCounts, any_term, question_terms
+from docs_crawler.rag.search import (
+    TERM_COUNTS,
+    TermCounts,
+    any_term,
+    hybrid_search,
+    question_terms,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -267,6 +273,14 @@ def test_word_counts_are_kept_until_they_expire(session: Session, marker: str) -
 
 def test_a_question_of_stop_words_finds_no_keyword_match(viewer: TestClient) -> None:
     assert search(viewer, None, "what is the")["hits"] == []
+
+
+def test_the_vector_search_walks_the_index_wide_enough(session: Session, marker: str) -> None:
+    save_chunk(session, f"{marker} anything", axis(1.0))
+    hybrid_search(session, marker, QUESTION_VECTOR)
+    # SET LOCAL lasts for the search's transaction: the setting the vector query ran with.
+    assert session.execute(text("SHOW hnsw.ef_search")).scalar() == "1000"
+    assert session.execute(text("SHOW hnsw.iterative_scan")).scalar() == "relaxed_order"
 
 
 def test_hybrid_search_needs_a_login(viewer: TestClient) -> None:

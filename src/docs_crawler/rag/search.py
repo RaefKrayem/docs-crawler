@@ -7,7 +7,8 @@
   words they hold, each weighted by how rare it is (BM25's inverse document frequency):
   Postgres's own ts_rank counts every word alike, so pages full of "python" outranked
   the one chunk with "asyncio.gather";
-- vector: the top 50 by cosine distance to the question's embedding (HNSW index);
+- vector: the top 50 by cosine distance to the question's embedding (HNSW index, searched
+  wide enough to find the truly nearest, see SEARCH_WIDTH);
 - the two lists are fused with reciprocal rank fusion (RRF): each list adds 1 / (60 + rank)
   to a chunk's score. RRF uses only the ranks, so the two lists' scores, which are on
   different scales (ts_rank and cosine distance), are never compared.
@@ -43,6 +44,12 @@ RRF_K: Final = 60  # the usual constant: a lower one lets the top few ranks domi
 LANGUAGE: Final = "english"  # the text search configuration of `chunks.search`
 QUERY_CACHE_SECONDS: Final = 30 * 24 * 3600
 ITERATIVE_SCAN: Final = "SET LOCAL hnsw.iterative_scan = relaxed_order"
+# How many candidates the HNSW search keeps while it walks the graph (default 40,
+# pgvector's maximum 1000). At 40 the search skipped some of the truly nearest chunks
+# (top-5 recall 0.8 on a real question, top-50 recall 0.72 with a site filter); at 1000
+# it found all of them in every test, for ~0.1 s per search. An exact scan finds them
+# too but takes up to 0.3 s, and slows down as pages are added; the index does not.
+SEARCH_WIDTH: Final = "SET LOCAL hnsw.ef_search = 1000"
 # How long a process keeps the number of chunks holding a word: counting a common word
 # reads every chunk (~0.2 s), and the numbers change only when pages are indexed.
 TERM_COUNT_SECONDS: Final = 600.0
@@ -248,6 +255,7 @@ def _vector_ranking(
     # An iterative scan keeps searching until 50 rows pass the filters; "relaxed" order
     # may swap close neighbours, so the rows are sorted again below.
     session.execute(text(ITERATIVE_SCAN))
+    session.execute(text(SEARCH_WIDTH))
     rows = session.execute(_vector_statement(vector, site, chunker)).all()
     return [row.id for row in sorted(rows, key=lambda row: (row.distance, row.id))]
 
