@@ -1,4 +1,5 @@
-"""Full-text search over each page's latest version, with highlighted snippets.
+"""Full-text search over each page's latest version, with highlighted snippets, and hybrid
+search over the chunks (`rag.search`), which the cited answers build on.
 
 It uses Postgres full-text search on the `documents.search` column (title weighted above
 the body, GIN index): words are matched by their stem ("serializing" finds "serialize"),
@@ -6,18 +7,25 @@ the query reads like a web search ("json -encoder", "\"exact phrase\""), and res
 ranked. A `LIKE '%word%'` scan would match none of that and read every row.
 """
 
+import logging
 import uuid
 from html import escape
 from typing import Annotated, Final
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
+from redis import Redis
 from sqlalchemy import and_, func, select
 
-from docs_crawler.api.deps import SessionDep, UserDep
+from docs_crawler.api.deps import QueryEmbedderDep, RedisDep, SessionDep, UserDep
 from docs_crawler.api.queries import latest_versions
-from docs_crawler.db.models import Document, Page
+from docs_crawler.db.models import Chunker, Document, Page
+from docs_crawler.llm.errors import ModelCallError
+from docs_crawler.llm.interface import Embedder
 from docs_crawler.processing.clean import Site
+from docs_crawler.rag.search import CANDIDATES, HybridHit, hybrid_search, query_vector
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["search"])
 
@@ -100,3 +108,49 @@ def search(
 def marked(text: str) -> str:
     """Escape the text for HTML, then turn the match markers into <mark> tags."""
     return escape(text).replace(START, "<mark>").replace(STOP, "</mark>")
+
+
+# --- hybrid search over chunks ---
+
+
+class HybridResults(BaseModel):
+    query: str
+    vector: bool = Field(description="False when the question could not be embedded")
+    vector_error: str | None = Field(description="Why there is no vector search, if so")
+    hits: list[HybridHit]
+
+
+@router.get("/search/hybrid", summary="Search chunks by their words and their meaning")
+def hybrid(
+    session: SessionDep,
+    user: UserDep,
+    redis: RedisDep,
+    embedder: QueryEmbedderDep,
+    q: Annotated[str, Query(min_length=1, max_length=500, examples=["parse json to dict"])],
+    site: Site | None = None,
+    chunker: Chunker = "section",
+    limit: Annotated[int, Query(ge=1, le=CANDIDATES)] = 10,
+) -> HybridResults:
+    """The current chunks that best match `q`: the top 50 keyword matches and the 50 nearest
+    vectors, fused by reciprocal rank fusion (k = 60). Each hit has both ranks, the fused
+    score and its cosine distance to the question.
+
+    If the question cannot be embedded (no API key, the model is down or busy), the results
+    are keyword matches only, with `vector: false`, instead of an error.
+    """
+    vector, error = question_vector(redis, embedder, q)
+    hits = hybrid_search(session, q, vector, site=site, chunker=chunker, limit=limit)
+    return HybridResults(query=q, vector=vector is not None, vector_error=error, hits=hits)
+
+
+def question_vector(
+    redis: Redis, embedder: Embedder | None, question: str
+) -> tuple[list[float] | None, str | None]:
+    """The question's vector, or None and the reason it has none."""
+    if embedder is None:
+        return None, "QWEN_API_KEY is not set: keyword search only"
+    try:
+        return query_vector(redis, embedder, question), None
+    except ModelCallError as error:
+        logger.warning("hybrid search without vectors: %s", error)
+        return None, str(error)

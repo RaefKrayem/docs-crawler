@@ -41,6 +41,15 @@ def test_a_long_wait_sends_the_job_back_instead_of_holding_the_worker() -> None:
     assert (error.value.wait_seconds, slept) == (45.0, [])
 
 
+def test_a_caller_with_a_total_wait_limit_gives_up_once_it_is_used() -> None:
+    bucket = FakeBucket(0.8, 0.8, 0.8, 0.0)  # busy workers keep taking the next token
+    slept: list[float] = []
+    limit = ModelRateLimit(bucket, requests_per_minute=60, sleep=slept.append, max_total_wait=2)
+    with pytest.raises(ModelRateLimitedError):
+        limit()
+    assert slept == [0.8, 0.8]
+
+
 def test_a_rate_below_one_per_minute_is_refused() -> None:
     with pytest.raises(ValueError, match="requests_per_minute"):
         ModelRateLimit(FakeBucket(), requests_per_minute=0)
