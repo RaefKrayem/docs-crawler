@@ -10,22 +10,35 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from redis import Redis
+from sqlalchemy.orm import Session, sessionmaker
 
 from docs_crawler.api.health_probe import LiveProbe
 from docs_crawler.api.routes import admin, auth, crawls, documents, health, search
 from docs_crawler.api.settings import ApiSettings, get_api_settings
-from docs_crawler.config import get_settings
+from docs_crawler.config import Settings, get_settings
+from docs_crawler.crawler.ratelimit import RateLimiter
 from docs_crawler.db.session import create_db_engine, create_session_factory
+from docs_crawler.llm.interface import Embedder
 from docs_crawler.llm.jobs import ModelJobDeps
+from docs_crawler.llm.qwen import QwenEmbedder, make_client
+from docs_crawler.llm.ratelimit import ModelRateLimit
+from docs_crawler.llm.recording import DatabaseRecorder
 from docs_crawler.worker.app import use_broker_from_settings
 from docs_crawler.worker.model_tasks import send_model_job
 from docs_crawler.worker.tasks import worker_deps
 
 API_PREFIX = "/api"
+# A search waits for the question's embedding at most this long, then uses keywords only.
+QUERY_EMBED_TIMEOUT_SECONDS = 10.0
+# ... and at most this long for a turn under the shared model rate limit.
+QUERY_RATE_WAIT_SECONDS = 2.0
 TAGS = [
     {"name": "health", "description": "Is the crawler able to work? No login needed."},
     {"name": "auth", "description": "Log in and out. Sessions live in HttpOnly cookies."},
-    {"name": "search", "description": "Full-text search with highlighted snippets."},
+    {
+        "name": "search",
+        "description": "Full-text search with highlighted snippets; hybrid search over chunks.",
+    },
     {"name": "documents", "description": "Cleaned pages, their versions and raw HTML."},
     {"name": "crawls", "description": "Crawls and their progress; admins start them."},
     {"name": "dead letters", "description": "URLs that kept failing; admins retry them."},
@@ -45,11 +58,34 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.health_probe = LiveProbe(session_factory, redis, settings.broker_url)
     app.state.pipeline_deps = worker_deps()  # what a worker uses to queue jobs
     app.state.model_job_deps = ModelJobDeps(session_factory, send_model_job)
+    app.state.query_embedder = query_embedder(settings, session_factory, redis)
     with session_factory.begin() as session:
         auth.seed_users(session, app.state.api_settings)
     yield
     redis.close()
     engine.dispose()
+
+
+def query_embedder(
+    settings: Settings, session_factory: sessionmaker[Session], redis: Redis
+) -> Embedder | None:
+    """What embeds search questions; None without QWEN_API_KEY (keyword search only).
+
+    Its calls are recorded in `model_calls` and share the model workers' rate limit.
+    """
+    if settings.qwen_api_key is None:
+        return None
+    client = make_client(settings.qwen_api_key, settings.qwen_base_url)
+    return QwenEmbedder(
+        client.with_options(timeout=QUERY_EMBED_TIMEOUT_SECONDS),
+        settings.embed_model,
+        DatabaseRecorder(session_factory),
+        throttle=ModelRateLimit(
+            RateLimiter(redis),
+            settings.model_requests_per_minute,
+            max_total_wait=QUERY_RATE_WAIT_SECONDS,
+        ),
+    )
 
 
 def create_app(api_settings: ApiSettings | None = None) -> FastAPI:

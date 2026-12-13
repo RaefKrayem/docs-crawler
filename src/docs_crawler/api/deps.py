@@ -16,6 +16,7 @@ from docs_crawler.api.security import TokenError, read_access_token
 from docs_crawler.api.settings import ApiSettings
 from docs_crawler.crawler.pipeline import PipelineDeps
 from docs_crawler.db.models import Role, User
+from docs_crawler.llm.interface import Embedder
 from docs_crawler.llm.jobs import ModelJobDeps
 
 ACCESS_COOKIE = "access_token"
@@ -61,6 +62,15 @@ def get_model_job_deps(request: Request) -> ModelJobDeps:
 
 PipelineDep = Annotated[PipelineDeps, Depends(get_pipeline_deps)]
 ModelJobDep = Annotated[ModelJobDeps, Depends(get_model_job_deps)]
+
+
+def get_query_embedder(request: Request) -> Embedder | None:
+    """What embeds search questions; None without QWEN_API_KEY (keyword search only)."""
+    embedder: Embedder | None = request.app.state.query_embedder
+    return embedder
+
+
+QueryEmbedderDep = Annotated[Embedder | None, Depends(get_query_embedder)]
 
 
 def current_user(request: Request, session: SessionDep, settings: SettingsDep) -> User:
