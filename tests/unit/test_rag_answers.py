@@ -157,3 +157,15 @@ def test_the_sources_are_numbered_with_their_page_and_heading_then_the_question(
         "[2] https://example.test/6 (json > Basic Usage)\nsecond\n\n"
         "Question: How do I read JSON?"
     )
+
+
+def test_graph_facts_come_before_the_sources() -> None:
+    message = user_message(
+        "What does json.loads raise?",
+        [hit(5, text="first")],
+        ["json.loads (Function) RAISES json.JSONDecodeError (Class) [sources 1]"],
+    )
+    assert message.startswith(
+        "Graph facts:\n- json.loads (Function) RAISES json.JSONDecodeError (Class) [sources 1]"
+        "\n\nSources:\n\n[1] https://example.test/5"
+    )
