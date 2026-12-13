@@ -43,6 +43,16 @@ job for every document version not indexed yet (the three documentation sites; a
 chunks both ways (`section` and `window`), embeds only text it has not embedded before
 (`embedding_cache`), and keeps only each page's newest version searchable.
 
+Graph extraction: `docker compose exec api python -m docs_crawler.extract_pending` queues
+an extract job for every current `section` chunk not extracted yet (the Python docs first,
+then DevDocs, then MDN; `--limit N` for a test run). A model worker asks the LLM for the
+chunk's facts, checks each one (`graph/checks.py`), stores the good ones with their
+evidence and the bad ones with the reason (`rejected_extractions`), and caches the answer
+(`extraction_cache`), so a chunk is never paid for twice. The calls mostly wait for the
+model, so for the full run one container can make many at once with threads: set
+`MODEL_WORKER_POOL=threads` and `MODEL_WORKER_CONCURRENCY=16` in `.env` and raise
+`MODEL_REQUESTS_PER_MINUTE` within your account's limit.
+
 ## Prerequisites
 
 - Git

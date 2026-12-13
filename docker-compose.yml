@@ -236,6 +236,7 @@ services:
     <<: *app
     command: ["celery", "-A", "docs_crawler.worker.app", "worker", "--loglevel=INFO",
               "--queues=index,extract,ask",
+              "--pool=${MODEL_WORKER_POOL:-prefork}",
               "--concurrency=${MODEL_WORKER_CONCURRENCY:-1}"]
     environment:
       <<: [*app-environment, *model-environment]
