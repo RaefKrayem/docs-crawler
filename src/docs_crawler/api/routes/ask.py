@@ -16,12 +16,12 @@ from pydantic import BaseModel, Field
 from docs_crawler.api.deps import ModelJobDep, RedisDep, SessionDep, SettingsDep, UserDep
 from docs_crawler.crawler.ratelimit import RateLimiter
 from docs_crawler.db.models import Ask, AskMode, AskStatus, Chunker
+from docs_crawler.graph.retrieval import Subgraph
 from docs_crawler.processing.clean import Site
 from docs_crawler.rag.asking import ask_job
 from docs_crawler.rag.citations import CheckedAnswer
 
 router = APIRouter(tags=["ask"])
-GRAPH_NOT_YET = "Graph mode is not available yet: ask with mode 'rag'."
 
 
 class NewAsk(BaseModel):
@@ -29,7 +29,11 @@ class NewAsk(BaseModel):
         min_length=3, max_length=500, examples=["How do I read a JSON file into a dict?"]
     )
     site: Site | None = Field(default=None, description="Answer only from this site's pages")
-    mode: AskMode = "rag"
+    mode: AskMode = Field(
+        default="rag",
+        description="`rag`: hybrid search only. `graph`: also follow the knowledge graph from "
+        "the entities the question names, and return the subgraph used.",
+    )
     chunker: Chunker = "section"
 
 
@@ -67,6 +71,9 @@ class AskOut(BaseModel):
     refusal_reason: str | None
     error: str | None
     retrieved: list[RetrievedChunk] | None
+    subgraph: Subgraph | None = Field(
+        description="Graph mode: the facts shown to the model, with the pages that state them"
+    )
     created_at: datetime
     answered_at: datetime | None
 
@@ -76,8 +83,7 @@ class AskOut(BaseModel):
     status_code=202,
     summary="Ask a question; a model worker answers it with citations",
     description="Saves the question and queues its answer job. Poll `GET /api/ask/{id}` "
-    "until the status is no longer `pending`. 422 for `mode: graph` until graph mode is "
-    "built; 429 after too many questions in a minute.",
+    "until the status is no longer `pending`. 429 after too many questions in a minute.",
 )
 def create_ask(
     new: NewAsk,
@@ -87,8 +93,6 @@ def create_ask(
     settings: SettingsDep,
     jobs: ModelJobDep,
 ) -> AskCreated:
-    if new.mode == "graph":
-        raise HTTPException(422, GRAPH_NOT_YET)
     per_minute = settings.asks_per_minute
     wait = RateLimiter(redis).acquire(f"ask:{user.id}", per_minute / 60, per_minute)
     if wait > 0:
