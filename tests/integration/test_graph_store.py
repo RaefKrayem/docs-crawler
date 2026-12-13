@@ -93,20 +93,22 @@ def test_an_edge_is_stored_with_its_ends_aliases_and_evidence(session: Session) 
 
     store_facts(session, chunk, [mention], [raises_edge()])
 
+    # Only this chunk's rows: the database may also hold real facts about json.loads.
     loads = node_id(session, "Function", "python:json.loads")
-    aliases = session.scalars(select(KgAlias.alias).where(KgAlias.node_id == loads)).all()
-    assert set(aliases) == {"json.loads", "json.loads()"}
-    [edge] = session.scalars(select(KgEdge).where(KgEdge.src_id == loads)).all()
-    assert (edge.type, edge.dst_id) == ("RAISES", node_id(session, "Class", DECODE_ERROR.key))
+    aliases = set(session.scalars(select(KgAlias.alias).where(KgAlias.node_id == loads)))
+    assert {"json.loads", "json.loads()"} <= aliases
+    [proof] = session.scalars(
+        select(KgEvidence).where(KgEvidence.chunk_id == chunk.id, KgEvidence.edge_id.is_not(None))
+    ).all()
+    edge = session.get_one(KgEdge, proof.edge_id)
+    decode_error = node_id(session, "Class", DECODE_ERROR.key)
+    assert (edge.type, edge.src_id, edge.dst_id) == ("RAISES", loads, decode_error)
     assert edge.props == {"condition": "the input is not valid JSON"}
-    [proof] = session.scalars(select(KgEvidence).where(KgEvidence.edge_id == edge.id)).all()
-    assert (proof.chunk_id, proof.document_version, proof.source_url) == (
-        chunk.id,
-        1,
-        chunk.url,
-    )
+    assert (proof.document_version, proof.source_url) == (1, chunk.url)
     assert (proof.span, proof.strength) == (SPAN, 9)
-    node_proof = session.scalars(select(KgEvidence).where(KgEvidence.node_id == loads)).one()
+    node_proof = session.scalars(
+        select(KgEvidence).where(KgEvidence.node_id == loads, KgEvidence.chunk_id == chunk.id)
+    ).one()
     assert (node_proof.span, node_proof.description) == ("json.loads(s)", "Parses a JSON string.")
 
 
@@ -116,13 +118,12 @@ def test_the_same_fact_from_two_chunks_is_one_edge_with_two_proofs(session: Sess
     store_facts(session, first, [], [raises_edge(9)])
     store_facts(session, second, [], [raises_edge(7)])
 
-    edges = session.scalars(select(KgEdge).where(KgEdge.type == "RAISES")).all()
-    ours = [e for e in edges if e.src_id == node_id(session, "Function", LOADS.key)]
-    assert len(ours) == 1
-    strengths = session.scalars(
-        select(KgEvidence.strength).where(KgEvidence.edge_id == ours[0].id)
-    ).all()
-    assert sorted(s for s in strengths if s is not None) == [7, 9]
+    ours = select(KgEvidence).where(
+        KgEvidence.chunk_id.in_([first.id, second.id]), KgEvidence.edge_id.is_not(None)
+    )
+    proofs = session.scalars(ours).all()
+    assert len({proof.edge_id for proof in proofs}) == 1
+    assert sorted(proof.strength for proof in proofs if proof.strength is not None) == [7, 9]
 
 
 def test_extracting_a_chunk_again_gives_the_same_rows(session: Session) -> None:
@@ -179,3 +180,14 @@ def test_edges_the_ontology_forbids_are_refused(session: Session) -> None:
         store_facts(
             session, chunk, [], [EdgeMention("INHERITS_FROM", DECODE_ERROR, DECODE_ERROR, SPAN)]
         )
+
+
+def test_a_refused_edge_writes_nothing_of_the_call(session: Session) -> None:
+    chunk = save_chunk(session)
+    module = node_ref("Module", "json", "python")
+    good = NodeMention(LOADS, "json.loads", SPAN)
+    with pytest.raises(EdgeRuleError):
+        store_facts(session, chunk, [good], [EdgeMention("RAISES", LOADS, module, SPAN)])
+
+    written = select(func.count()).where(KgEvidence.chunk_id == chunk.id)
+    assert session.scalar(written) == 0
