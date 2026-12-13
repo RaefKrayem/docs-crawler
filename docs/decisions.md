@@ -15,3 +15,21 @@ section is written from this file.
 | Fact extraction | **The LLM extracts facts on all pages**; the Phase 1 site fields (module, docs version, language) are reused instead of asked for again | Covers every site; the spec asks to reuse fields Phase 1 already extracted | New HTML selectors for functions, classes and versions: possible later |
 | Multi-source questions | **DevDocs and docs.python.org count as two different sites** | They are different sites in the crawler and in the database | — |
 | Database dump | **`pg_dump -Fc` file attached to a GitHub Release**, with the restore command in the README | Too large for git: GitHub warns at 50 MB, refuses files over 100 MB, and a committed file stays in the history | Committing the dump to the repository |
+
+## 2026-12-10: Qwen API checked with a real key
+
+One real chat call and one embedding call (`assignments/qwen-probe.py`, Singapore region),
+plus the prices and limits shown in the Model Studio console.
+
+| What | Result |
+|---|---|
+| Strict JSON schema, thinking off | `qwen3.8-flash` returned JSON that passed `model_validate_json`; `finish_reason: stop`; 2.1 s |
+| Usage fields | `prompt_tokens`, `completion_tokens` and `cached_tokens` are reported; `reasoning_tokens` is not reported with thinking off, so no thinking is billed |
+| Embeddings | `text-embedding-v4` with `dimensions=768` returns 768 numbers per text, already normalized to length 1; works without a document/query type |
+| Prices (USD per 1M tokens) | `qwen3.8-flash`: 0.15 input, 0.47 output, 0.016 cached input. `text-embedding-v4`: 0.07. Same as `llm/costs.py` |
+| Rate limits | `qwen3.8-flash`: dynamic limits, 2,500,000 tokens/min at the lowest spend tier, 15,000 requests/min on its model page. `text-embedding-v4`: 1,800 requests/min, 1,000,000 tokens/min |
+| Not seen yet | A real 429 and whether it carries a retry delay: the limits are far above our use, so the shared limit (`MODEL_REQUESTS_PER_MINUTE`) is what slows us down, not Alibaba |
+
+| Topic | Decision | Why | Rejected alternative |
+|---|---|---|---|
+| Shared model rate limit | **Default stays 60 requests/min**; it can be raised for the one-off runs | 60/min already fits ~10,000 extraction calls in about 3 hours. The tightest real limit is the embedding model's 1,000,000 tokens/min: a batch of 10 chunks is at most ~15,000 tokens, so up to ~60 embedding calls/min is safe even for the largest chunks | Setting it near Alibaba's limits: a burst of large batches could hit the token limit |
