@@ -27,16 +27,26 @@ class ModelRateLimit:
         limiter: RateLimiter,
         requests_per_minute: int,
         sleep: Callable[[float], None] = time.sleep,
+        *,
+        max_total_wait: float | None = None,
     ) -> None:
+        """`max_total_wait` caps the time spent waiting over all tries, for callers that
+        someone is waiting on (a search): busy workers can take every token for minutes."""
         if requests_per_minute < 1:
             raise ValueError(f"requests_per_minute must be >= 1, not {requests_per_minute}")
         self._limiter = limiter
         self._rate = requests_per_minute / 60
         self._sleep = sleep
+        self._max_total_wait = max_total_wait
 
     def __call__(self) -> None:
         """Return once a token is taken; raise ModelRateLimitedError if that is far off."""
+        waited = 0.0
         while (wait := self._limiter.acquire(MODEL_BUCKET, self._rate, burst=1)) > 0:
-            if wait > MAX_SLEEP_SECONDS:
+            if wait > MAX_SLEEP_SECONDS or self._too_long(waited + wait):
                 raise ModelRateLimitedError(wait)
             self._sleep(wait)
+            waited += wait
+
+    def _too_long(self, total_wait: float) -> bool:
+        return self._max_total_wait is not None and total_wait > self._max_total_wait
