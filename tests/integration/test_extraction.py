@@ -269,4 +269,5 @@ def test_pending_chunks_go_python_first_and_skip_what_is_not_extracted(
 
     ours = [c for c in pending if c in {mdn.id, python.id, done.id, *(s.id for s in skipped)}]
     assert ours == [python.id, mdn.id]
-    assert len(pending_chunks(session, ["python_docs"], 2)) == 2
+    # One of ours is pending, so even an empty database has enough rows for the limit.
+    assert len(pending_chunks(session, ["python_docs"], 1)) == 1
