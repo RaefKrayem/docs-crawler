@@ -549,7 +549,19 @@ a viewer.
 optional site filter, ranked results with the matches highlighted. The query and the filter
 are kept in the address, so a search can be shared and the Back button works.
 
-**A document page** (open one from the search):
+**Ask** (both roles): a question, **RAG** or **GraphRAG**, and an optional site. A model
+worker answers it; the page asks the API every 2 seconds until the answer is ready, and the
+ask's id stays in the address, so an answer survives a reload and can be shared.
+
+- every sentence carries the numbers of its sources; a number jumps to that source, which
+  shows the URL (it opens the real page), its heading, the quoted text, and a link to the
+  crawled copy;
+- a refused answer shows the reason (no chunk close enough, or the sources do not answer);
+  what the citation checks took out is listed under the answer;
+- **GraphRAG** also lists the graph facts it used: the names it started from and each fact
+  with the page that states it.
+
+**A document page** (open one from the search or from an answer's sources):
 
 - the title, site, version, crawl time, the source URL, the site's own fields (for example the
   Python module), and a **removed** badge when the page is gone;

@@ -50,7 +50,7 @@ code, .mono { font-family: var(--mono); }
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
 }
 
-button, input, select { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; opacity: 0.6; }
 input, select {
@@ -122,6 +122,7 @@ main { max-width: 1200px; margin: 0 auto; padding: 28px 24px 48px; display: flex
 .pill.running { background: var(--accent-soft); color: var(--accent); }
 .pill.finished, .pill.ok { background: var(--green-soft); color: var(--green); }
 .pill.failed { background: var(--red-soft); color: var(--red); }
+.pill.refused { background: var(--amber-soft); color: var(--amber-dark); }
 
 .tag { display: inline-block; padding: 3px 9px; border-radius: 6px; background: var(--tag); color: var(--text-soft); font-size: 12px; font-weight: 600; }
 .tag.accent { background: var(--accent-soft); color: var(--accent); }
@@ -181,7 +182,11 @@ main { max-width: 1200px; margin: 0 auto; padding: 28px 24px 48px; display: flex
 .problems strong { color: var(--amber); }
 
 .field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
-.field input, .field select { color: var(--text); }
+.field input, .field select, .field textarea { color: var(--text); }
+.field textarea {
+  padding: 10px; border: 1px solid var(--field); border-radius: 8px; background: var(--surface);
+  font-size: 15px; resize: vertical;
+}
 .segmented { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border: 1px solid var(--field); border-radius: 8px; overflow: hidden; }
 .segmented button { height: 42px; border: 0; background: var(--surface); font-weight: 500; }
 .segmented button[aria-pressed="true"] { background: var(--text); color: #fff; }
@@ -301,3 +306,24 @@ mark { background: #ffe58a; color: inherit; padding: 0 2px; border-radius: 3px; 
 .alert { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; background: var(--red-soft); color: var(--red-dark); }
 .alert svg { flex: none; margin-top: 2px; }
 .footnote { font-size: 12.5px; color: var(--muted); }
+
+/* Ask page */
+.alert.notice { background: var(--amber-soft); color: var(--amber-dark); }
+.mode-hint { min-height: 3em; line-height: 1.5; }
+.ask-question h2 { font-size: 18px; }
+.answer p { margin: 0 0 8px; line-height: 1.6; }
+.cite {
+  display: inline-block; min-width: 18px; margin-left: 3px; padding: 0 5px; border-radius: 5px;
+  background: var(--accent-soft); color: var(--accent); font-size: 11.5px; font-weight: 600;
+  text-align: center; text-decoration: none; vertical-align: super; line-height: 1.5;
+}
+.cite:hover { background: var(--accent); color: #fff; }
+.sources { margin: 0; padding-left: 24px; display: flex; flex-direction: column; gap: 14px; }
+.sources li:target { background: var(--accent-soft); border-radius: 8px; }
+.sources p { margin: 2px 0 0; }
+.sources blockquote {
+  margin: 6px 0; padding: 4px 10px; border-left: 3px solid var(--accent-line); color: var(--text-soft); font-size: 14px;
+}
+.facts { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.removed summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.removed ul { margin: 8px 0 0; font-size: 13px; color: var(--text-soft); }

@@ -6,6 +6,7 @@ import { BrowserRouter, Route, Routes } from "react-router";
 import { ApiError } from "./api";
 import { ME, RequireLogin } from "./auth";
 import { Layout } from "./Layout";
+import { Ask } from "./pages/Ask";
 import { Dashboard } from "./pages/Dashboard";
 import { Document } from "./pages/Document";
 import { Login } from "./pages/Login";
@@ -54,6 +55,7 @@ createRoot(root).render(
           >
             <Route index element={<Dashboard />} />
             <Route path="search" element={<Search />} />
+            <Route path="ask" element={<Ask />} />
             <Route path="documents/:id" element={<Document />} />
             <Route path="*" element={<p className="muted">There is no page at this address.</p>} />
           </Route>
