@@ -1,9 +1,12 @@
 """Hybrid search over chunks: keyword matches and nearest vectors, fused by their ranks.
 
 - keyword: the top 50 current chunks by full-text match (`chunks.search`, GIN index). A
-  chunk needs only one of the question's words, and more of them rank it higher: a
-  question in plain words ("how do I read a JSON file into a dict") rarely has all its
-  words in one chunk, so requiring them all, as the page search does, finds almost nothing;
+  chunk needs only one of the question's words: a question in plain words ("how do I
+  read a JSON file into a dict") rarely has all its words in one chunk, so requiring
+  them all, as the page search does, finds almost nothing. Chunks are ranked by the
+  words they hold, each weighted by how rare it is (BM25's inverse document frequency):
+  Postgres's own ts_rank counts every word alike, so pages full of "python" outranked
+  the one chunk with "asyncio.gather";
 - vector: the top 50 by cosine distance to the question's embedding (HNSW index);
 - the two lists are fused with reciprocal rank fusion (RRF): each list adds 1 / (60 + rank)
   to a chunk's score. RRF uses only the ranks, so the two lists' scores, which are on
@@ -15,14 +18,18 @@ hit is to the question, which the cited answers use to refuse.
 """
 
 import json
+import math
+import operator
+import time
 import uuid
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from functools import reduce
 from typing import Any, Final
 
 from pydantic import BaseModel, Field
 from redis import Redis
-from sqlalchemy import ColumnElement, Select, Text, cast, func, null, select, text
+from sqlalchemy import ColumnElement, Select, Text, case, cast, func, literal, null, select, text
 from sqlalchemy.dialects.postgresql import TSQUERY
 from sqlalchemy.orm import Session
 
@@ -36,6 +43,9 @@ RRF_K: Final = 60  # the usual constant: a lower one lets the top few ranks domi
 LANGUAGE: Final = "english"  # the text search configuration of `chunks.search`
 QUERY_CACHE_SECONDS: Final = 30 * 24 * 3600
 ITERATIVE_SCAN: Final = "SET LOCAL hnsw.iterative_scan = relaxed_order"
+# How long a process keeps the number of chunks holding a word: counting a common word
+# reads every chunk (~0.2 s), and the numbers change only when pages are indexed.
+TERM_COUNT_SECONDS: Final = 600.0
 
 
 class HybridHit(BaseModel):
@@ -114,27 +124,98 @@ def _searchable(statement: Select[Any], site: Site | None, chunker: Chunker) -> 
     return statement if site is None else statement.where(Chunk.site == site)
 
 
-def _keyword_statement(question: str, site: Site | None, chunker: Chunker) -> Select[Any]:
-    """The ids of the top keyword matches, best first."""
-    query = any_word(question)
+def _keyword_statement(
+    weights: dict[str, float], site: Site | None, chunker: Chunker
+) -> Select[Any]:
+    """The ids of the top keyword matches, best first: by the summed weight of the
+    question's words they hold, then by ts_rank (how often they hold them)."""
+    query = any_term(list(weights))
+    held = [
+        case((Chunk.search.bool_op("@@")(_term(term)), weight), else_=0.0)
+        for term, weight in weights.items()
+    ]
     statement = (
         select(Chunk.id)
         .where(Chunk.search.bool_op("@@")(query))
-        .order_by(func.ts_rank(Chunk.search, query).desc(), Chunk.id)
+        .order_by(
+            reduce(operator.add, held).desc(),
+            func.ts_rank(Chunk.search, query).desc(),
+            Chunk.id,
+        )
         .limit(CANDIDATES)
     )
     return _searchable(statement, site, chunker)
 
 
-def any_word(question: str) -> ColumnElement[Any]:
-    """A tsquery matching any of the question's words (stemmed, without stop words).
+def any_term(terms: Sequence[str]) -> ColumnElement[Any]:
+    """A tsquery matching a chunk that holds any of the terms."""
+    return cast(literal(" | ".join(terms)), TSQUERY)
 
-    `plainto_tsquery` joins the words with & (all of them); its text form, e.g.
-    `'read' & 'json'`, becomes `'read' | 'json'`. The words are already stemmed and
-    quoted, so the text is read back as a tsquery without a text search configuration.
+
+def question_terms(session: Session, question: str) -> list[str]:
+    """The question's words as tsquery terms: stemmed, quoted, without stop words.
+
+    `plainto_tsquery` gives them joined with & (`'read' & 'json'`), each quoted by
+    Postgres itself, so each piece can be read back as a tsquery of one word.
     """
-    all_words = cast(func.plainto_tsquery(LANGUAGE, question), Text)
-    return cast(func.replace(all_words, " & ", " | "), TSQUERY)
+    joined = session.scalar(select(cast(func.plainto_tsquery(LANGUAGE, question), Text)))
+    return list(dict.fromkeys(term for term in (joined or "").split(" & ") if term))
+
+
+def idf(chunks: int, holding: int) -> float:
+    """BM25's inverse document frequency: near 0 for a word in every chunk, high for a
+    rare one."""
+    holding = min(holding, chunks)  # counts kept from different moments may disagree
+    return math.log(1 + (chunks - holding + 0.5) / (holding + 0.5))
+
+
+class TermCounts:
+    """How many searchable chunks hold each term, kept for a while in this process."""
+
+    _ALL = ""  # the key of the number of searchable chunks; no term is empty
+
+    def __init__(
+        self, seconds: float = TERM_COUNT_SECONDS, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        self._seconds = seconds
+        self._clock = clock
+        self._kept: dict[tuple[str, str, str], tuple[float, int]] = {}
+
+    def weights(
+        self, session: Session, terms: Sequence[str], site: Site | None, chunker: Chunker
+    ) -> dict[str, float]:
+        """Each term's idf among the searchable chunks (current, this chunker and site)."""
+        now = self._clock()
+        scope = (chunker, site or "")
+        counts = {
+            term: kept[1]
+            for term in [self._ALL, *terms]
+            if (kept := self._kept.get((*scope, term))) is not None and kept[0] > now
+        }
+        missing = [term for term in terms if term not in counts]
+        if missing or self._ALL not in counts:
+            row = session.execute(_count_statement(missing, site, chunker)).one()
+            for term, count in zip([self._ALL, *missing], row, strict=True):
+                counts[term] = count
+                self._kept[(*scope, term)] = (now + self._seconds, count)
+        return {term: idf(counts[self._ALL], counts[term]) for term in terms}
+
+    def forget(self) -> None:
+        self._kept.clear()
+
+
+TERM_COUNTS: Final = TermCounts()
+
+
+def _count_statement(terms: Sequence[str], site: Site | None, chunker: Chunker) -> Select[Any]:
+    """The number of searchable chunks, then of those holding each term, in one scan."""
+    columns: list[ColumnElement[Any]] = [func.count()]
+    columns += [func.count().filter(Chunk.search.bool_op("@@")(_term(term))) for term in terms]
+    return _searchable(select(*columns).select_from(Chunk), site, chunker)
+
+
+def _term(term: str) -> ColumnElement[Any]:
+    return cast(literal(term), TSQUERY)
 
 
 def _vector_statement(vector: list[float], site: Site | None, chunker: Chunker) -> Select[Any]:
@@ -152,7 +233,11 @@ def _vector_statement(vector: list[float], site: Site | None, chunker: Chunker) 
 def _keyword_ranking(
     session: Session, question: str, site: Site | None, chunker: Chunker
 ) -> list[int]:
-    return list(session.scalars(_keyword_statement(question, site, chunker)))
+    terms = question_terms(session, question)
+    if not terms:  # only stop words
+        return []
+    weights = TERM_COUNTS.weights(session, terms, site, chunker)
+    return list(session.scalars(_keyword_statement(weights, site, chunker)))
 
 
 def _vector_ranking(

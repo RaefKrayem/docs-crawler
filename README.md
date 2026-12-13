@@ -154,7 +154,7 @@ curl http://127.0.0.1:8000/api/health
 | Endpoint | What it gives |
 |---|---|
 | `GET /api/search?q=&site=` | Full-text search over each page's latest version (Postgres, GIN index): words match by their stem, `-word` excludes, `"..."` is a phrase; title matches rank higher. Snippets are HTML-escaped, matches in `<mark>` |
-| `GET /api/search/hybrid?q=&site=&chunker=&limit=` | Hybrid search over the current chunks: the top 50 keyword matches (any of the question's words) and the 50 nearest vectors, fused by reciprocal rank fusion (k = 60). Each hit has both ranks, the fused score and its cosine distance. The question's embedding is cached in Redis; if it can't be embedded (no API key, model down or busy), the results are keyword matches only, with `vector: false` |
+| `GET /api/search/hybrid?q=&site=&chunker=&limit=` | Hybrid search over the current chunks: the top 50 keyword matches (any of the question's words, rarer words weighing more) and the 50 nearest vectors, fused by reciprocal rank fusion (k = 60). Each hit has both ranks, the fused score and its cosine distance. The question's embedding is cached in Redis; if it can't be embedded (no API key, model down or busy), the results are keyword matches only, with `vector: false` |
 | `GET /api/documents?site=&limit=&offset=` | Each page's latest version, newest first, with the total |
 | `GET /api/documents/{id}` | One version: its blocks, links, site fields, and whether the page was removed |
 | `GET /api/documents/{id}/versions` | Every stored version of that page |
