@@ -28,7 +28,7 @@ from docs_crawler.processing.blocks import Block, ParagraphBlock
 from docs_crawler.processing.clean import Site
 from docs_crawler.processing.hashing import content_hash
 from docs_crawler.processing.schema import CleanDocument, document_id
-from docs_crawler.rag.search import any_word
+from docs_crawler.rag.search import TERM_COUNTS, TermCounts, any_term, question_terms
 
 pytestmark = pytest.mark.integration
 
@@ -71,7 +71,9 @@ def marker() -> str:
 
 @pytest.fixture(autouse=True)
 def forget_cached_questions(redis_client: Redis) -> Iterator[None]:
+    TERM_COUNTS.forget()  # counts kept from another test's rolled-back chunks
     yield
+    TERM_COUNTS.forget()
     keys = list(redis_client.scan_iter(f"query-embedding:{FAKE_MODEL}:*"))
     if keys:
         redis_client.delete(*keys)
@@ -236,6 +238,37 @@ def test_a_chunk_needs_only_some_of_the_question_words(
     assert [hit["keyword_rank"] for hit in body["hits"]] == [1, 2]
 
 
+def test_a_rare_word_outranks_a_common_one(
+    viewer: TestClient, session: Session, marker: str
+) -> None:
+    common, rare = marker, marker[::-1]
+    for _ in range(5):
+        save_chunk(session, f"{common} appears in many chunks", None)
+    repeats_common = save_chunk(session, f"{common} {common} {common} again and again", None)
+    holds_rare = save_chunk(session, f"only {rare} here", None)
+
+    body = search(viewer, None, f"{common} {rare}")
+
+    assert ids(body)[:2] == [holds_rare, repeats_common]
+
+
+def test_word_counts_are_kept_until_they_expire(session: Session, marker: str) -> None:
+    now = [0.0]
+    counts = TermCounts(seconds=60, clock=lambda: now[0])
+    terms = question_terms(session, marker)
+    save_chunk(session, marker, None)
+    first = counts.weights(session, terms, None, "section")
+
+    save_chunk(session, marker, None)
+    assert counts.weights(session, terms, None, "section") == first  # kept, not counted
+    now[0] = 61
+    assert counts.weights(session, terms, None, "section")[terms[0]] < first[terms[0]]
+
+
+def test_a_question_of_stop_words_finds_no_keyword_match(viewer: TestClient) -> None:
+    assert search(viewer, None, "what is the")["hits"] == []
+
+
 def test_hybrid_search_needs_a_login(viewer: TestClient) -> None:
     viewer.cookies.clear()
     assert viewer.get("/api/search/hybrid", params={"q": "json"}).status_code == 401
@@ -258,7 +291,7 @@ def test_both_lists_can_be_read_from_their_indexes(session: Session) -> None:
     # the (page_id, chunker) index looks cheapest. So this checks each list's own condition,
     # which only its index can answer, whatever the table holds.
     session.execute(text("SET LOCAL enable_seqscan = off"))  # a tiny table would be scanned
-    keyword = select(Chunk.id).where(Chunk.search.bool_op("@@")(any_word("parse json")))
+    keyword = select(Chunk.id).where(Chunk.search.bool_op("@@")(any_term(["'pars'", "'json'"])))
     nearest = select(Chunk.id).order_by(Chunk.embedding.cosine_distance(QUESTION_VECTOR))
     assert "ix_chunks_search" in explain(session, keyword)
     assert "ix_chunks_embedding" in explain(session, nearest.limit(50))
