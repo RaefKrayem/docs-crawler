@@ -111,11 +111,23 @@ def test_a_finished_ask_shows_its_cited_answer_and_sources(
     assert (body["retrieved"][0]["source"], body["retrieved"][0]["distance"]) == (1, 0.37)
 
 
-def test_graph_mode_is_refused_until_it_exists(viewer: TestClient, sent: list[ModelJob]) -> None:
-    response = viewer.post("/api/ask", json={**QUESTION, "mode": "graph"})
-    assert response.status_code == 422
-    assert "Graph mode is not available yet" in response.json()["detail"]
-    assert sent == []
+def test_a_graph_question_is_queued_and_shows_its_subgraph(
+    viewer: TestClient, session: Session, sent: list[ModelJob]
+) -> None:
+    ask_id = ask(viewer, mode="graph")
+    assert sent == [ask_job(ask_id)]
+    assert viewer.get(f"/api/ask/{ask_id}").json()["subgraph"] is None  # not answered yet
+
+    stored = session.get_one(Ask, ask_id)
+    stored.status, stored.answered_at = "refused", datetime.now(UTC)
+    stored.subgraph = {
+        "nodes": [{"id": 1, "type": "Function", "key": "python:f", "name": "f", "start": True}],
+        "edges": [],
+    }
+    session.flush()
+
+    body = viewer.get(f"/api/ask/{ask_id}").json()
+    assert (body["mode"], body["subgraph"]["nodes"][0]["name"]) == ("graph", "f")
 
 
 def test_an_ask_is_shown_only_to_who_asked_it_or_an_admin(

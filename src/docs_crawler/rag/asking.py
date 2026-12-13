@@ -9,6 +9,10 @@
 4. The model answers from the numbered sources; its citations are checked
    (rag/citations.py) and the result is stored on the ask.
 
+In graph mode (graph/retrieval.py) the sources are first the chunks behind the graph facts
+the question leads to, then the closest search hits, up to 8 in all. The model is shown
+the facts too, and the subgraph is stored with the answer.
+
 Safe to run twice: the result replaces the ask's earlier one. A finished ask (done or
 refused) is not answered again; a failed one is, when an admin sends its dead letter back.
 """
@@ -25,11 +29,20 @@ from redis import Redis
 from sqlalchemy import update
 from sqlalchemy.orm import Session, sessionmaker
 
-from docs_crawler.db.models import Ask, AskStatus, Chunker, ModelJobKind
+from docs_crawler.db.models import Ask, AskMode, AskStatus, Chunker, ModelJobKind
+from docs_crawler.graph.retrieval import (
+    QUESTION_PROMPT,
+    GraphQuestion,
+    Subgraph,
+    chunk_hits,
+    fact_lines,
+    find_start_nodes,
+    graph_context,
+)
 from docs_crawler.llm.interface import ChatModel, Embedder
 from docs_crawler.llm.jobs import ModelJob
 from docs_crawler.processing.clean import Site
-from docs_crawler.rag.answer import SYSTEM_PROMPT, Answer, user_message
+from docs_crawler.rag.answer import GRAPH_SYSTEM_PROMPT, SYSTEM_PROMPT, Answer, user_message
 from docs_crawler.rag.citations import CheckedAnswer, check_answer
 from docs_crawler.rag.search import HybridHit, hybrid_search, query_vector
 
@@ -68,9 +81,21 @@ class _Question:
     """What the job needs of the ask, read once, so no row outlives its session."""
 
     text: str
+    mode: AskMode
     site: Site | None
     chunker: Chunker
     status: AskStatus
+
+
+@dataclass(frozen=True)
+class _Prompt:
+    """What the model is sent, and what the ask stores besides the answer."""
+
+    sources: list[HybridHit]
+    system: str
+    user: str
+    retrieved: list[HybridHit]  # every chunk looked at, the sources included
+    subgraph: Subgraph | None
 
 
 def ask_job(ask_id: uuid.UUID | str, attempt: int = 0) -> ModelJob:
@@ -103,15 +128,19 @@ def answer_question(ask_id: uuid.UUID, deps: AskDeps) -> AskResult:
             chunker=question.chunker,
             limit=SEARCHED,
         )
-    sources = choose_sources(hits, deps.max_distance)
-    checked = None
-    if sources:
-        answer = deps.chat.structured(
-            "answer", SYSTEM_PROMPT, user_message(question.text, sources), Answer
+    if question.mode == "graph":
+        prompt = _graph_prompt(question, vector, hits, deps)
+    else:
+        sources = choose_sources(hits, deps.max_distance)
+        prompt = _Prompt(
+            sources, SYSTEM_PROMPT, user_message(question.text, sources), list(hits), None
         )
-        checked = check_answer(answer, sources)
+    checked = None
+    if prompt.sources:
+        answer = deps.chat.structured("answer", prompt.system, prompt.user, Answer)
+        checked = check_answer(answer, prompt.sources)
     with deps.session_factory.begin() as session:
-        result = _save(session, ask_id, hits, sources, checked)
+        result = _save(session, ask_id, prompt, checked)
     logger.info(
         "ask %s: %s, %s sources, %s removed", ask_id, result.status, result.sources, result.removed
     )
@@ -135,6 +164,31 @@ def choose_sources(
     return [hit for hit in hits if hit.chunk_id in chosen]
 
 
+def _graph_prompt(
+    question: _Question, vector: list[float], hits: Sequence[HybridHit], deps: AskDeps
+) -> _Prompt:
+    """Sources from the graph facts first, then the closest search hits."""
+    found = deps.chat.structured("answer", QUESTION_PROMPT, question.text, GraphQuestion)
+    with deps.session_factory() as session:
+        starts = find_start_nodes(session, found.entities)
+        context = graph_context(session, starts, found.relations, vector, site=question.site)
+        evidence = chunk_hits(session, context.chunk_ids, vector)
+    others = [hit for hit in hits if hit.chunk_id not in context.chunk_ids]
+    sources = evidence + choose_sources(others, deps.max_distance, size=SOURCES - len(evidence))
+    numbers = {source.chunk_id: number for number, source in enumerate(sources, start=1)}
+    facts = fact_lines(context, numbers)
+    logger.info(
+        "graph ask: entities %s, %s start nodes, %s facts", found.entities, len(starts), len(facts)
+    )
+    return _Prompt(
+        sources,
+        GRAPH_SYSTEM_PROMPT,
+        user_message(question.text, sources, facts),
+        evidence + others,
+        context.subgraph,
+    )
+
+
 def mark_failed(session_factory: sessionmaker[Session], ask_id: uuid.UUID, reason: str) -> None:
     """Record why the job gave up, so the person who asked sees it."""
     with session_factory.begin() as session:
@@ -151,6 +205,7 @@ def _load(session: Session, ask_id: uuid.UUID) -> _Question:
         raise AskNotFoundError(f"there is no ask {ask_id}")
     return _Question(
         text=ask.question,
+        mode=TypeAdapter(AskMode).validate_python(ask.mode),
         site=None if ask.site is None else TypeAdapter(Site).validate_python(ask.site),
         chunker=TypeAdapter(Chunker).validate_python(ask.chunker),
         status=TypeAdapter(AskStatus).validate_python(ask.status),
@@ -158,15 +213,11 @@ def _load(session: Session, ask_id: uuid.UUID) -> _Question:
 
 
 def _save(
-    session: Session,
-    ask_id: uuid.UUID,
-    hits: Sequence[HybridHit],
-    sources: Sequence[HybridHit],
-    checked: CheckedAnswer | None,
+    session: Session, ask_id: uuid.UUID, prompt: _Prompt, checked: CheckedAnswer | None
 ) -> AskResult:
     refusal = TOO_FAR if checked is None else checked.refusal
     status: AskStatus = "refused" if refusal is not None else "done"
-    numbers = {source.chunk_id: number for number, source in enumerate(sources, start=1)}
+    numbers = {source.chunk_id: number for number, source in enumerate(prompt.sources, 1)}
     session.execute(
         update(Ask)
         .where(Ask.id == ask_id)
@@ -180,13 +231,14 @@ def _save(
                     **hit.model_dump(mode="json", exclude={"text"}),
                     "source": numbers.get(hit.chunk_id),
                 }
-                for hit in hits
+                for hit in prompt.retrieved
             ],
+            subgraph=None if prompt.subgraph is None else prompt.subgraph.model_dump(mode="json"),
             answered_at=datetime.now(UTC),
         )
     )
     return AskResult(
         status=status,
-        sources=len(sources),
+        sources=len(prompt.sources),
         removed=0 if checked is None else len(checked.removed),
     )

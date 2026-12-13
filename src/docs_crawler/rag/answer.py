@@ -36,6 +36,17 @@ state the comparison. When sources from several sites (Python docs, DevDocs, MDN
 relevant, use each of them.
 """
 
+GRAPH_SYSTEM_PROMPT: Final = (
+    SYSTEM_PROMPT
+    + """\
+- Graph facts, listed before the sources, were taken from the sources and link them: \
+follow them to chain facts across pages (A raises B, B inherits from C). Each fact gives \
+the sources that state it and, in quotes, the text of that source that states it. Cite \
+those sources: the quoted text is copied from the source, so it can be your quote. Never \
+cite the facts themselves. When a chain answers the question, cite a source for every step.
+"""
+)
+
 
 class Citation(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -58,10 +69,12 @@ class Answer(BaseModel):
     sentences: list[Sentence]
 
 
-def user_message(question: str, sources: Sequence[HybridHit]) -> str:
-    """The numbered sources, each with its page and heading path, then the question."""
+def user_message(question: str, sources: Sequence[HybridHit], facts: Sequence[str] = ()) -> str:
+    """The graph facts if any, the numbered sources with their page and heading path, then
+    the question."""
     parts = [
         f"[{number}] {source.url} ({' > '.join(source.heading_path)})\n{source.text}"
         for number, source in enumerate(sources, start=1)
     ]
-    return "Sources:\n\n" + "\n\n".join(parts) + f"\n\nQuestion: {question}"
+    graph = "Graph facts:\n" + "\n".join(f"- {fact}" for fact in facts) + "\n\n" if facts else ""
+    return graph + "Sources:\n\n" + "\n\n".join(parts) + f"\n\nQuestion: {question}"

@@ -66,6 +66,15 @@ are removed from the graph, with every edge and node no page supports any more, 
 new version's chunks are queued for extraction. A chunk whose text did not change is
 answered from the extraction cache, without a model call.
 
+Graph retrieval (`mode: graph` on `POST /api/ask`, `src/docs_crawler/graph/retrieval.py`):
+the LLM names the entities the question mentions and the edge types it needs; the
+entities are found by alias (exact, then trigram likeness); a `WITH RECURSIVE` walk
+follows up to 3 hops from them, never through a Language node, taking at most 8 edges
+from each node; the facts on forward chains of the wanted types come first. The chunks
+behind the facts (up to 6, every hop in turn, the closest to the question first) and the
+closest search hits (up to 8 sources in all) go to the model with the facts, and the ask
+stores the subgraph it was shown.
+
 ## Prerequisites
 
 - Git
@@ -168,8 +177,8 @@ curl http://127.0.0.1:8000/api/health
 |---|---|
 | `GET /api/search?q=&site=` | Full-text search over each page's latest version (Postgres, GIN index): words match by their stem, `-word` excludes, `"..."` is a phrase; title matches rank higher. Snippets are HTML-escaped, matches in `<mark>` |
 | `GET /api/search/hybrid?q=&site=&chunker=&limit=` | Hybrid search over the current chunks: the top 50 keyword matches (any of the question's words, rarer words weighing more) and the 50 nearest vectors, fused by reciprocal rank fusion (k = 60). Each hit has both ranks, the fused score and its cosine distance. The question's embedding is cached in Redis; if it can't be embedded (no API key, model down or busy), the results are keyword matches only, with `vector: false` |
-| `POST /api/ask` `{question, site?, mode, chunker}` | Saves the question and queues its answer job on the `ask` queue (202 with the ask's id). A model worker searches, refuses when no chunk is close enough (`ANSWER_MAX_DISTANCE`), or answers from up to 8 numbered sources; citations to sources not sent, or with quotes not in the source, are removed. `mode: graph` is refused (422) until graph mode exists; at most 10 questions a minute per user |
-| `GET /api/ask/{id}` | The ask: `pending`, `done`, `refused` or `failed`; the answer sentences with their citations (URL, heading, quote), what the checks removed, and the chunks found with their scores. Only for the user who asked, or an admin |
+| `POST /api/ask` `{question, site?, mode, chunker}` | Saves the question and queues its answer job on the `ask` queue (202 with the ask's id). A model worker searches, refuses when no chunk is close enough (`ANSWER_MAX_DISTANCE`), or answers from up to 8 numbered sources; citations to sources not sent, or with quotes not in the source, are removed. `mode: graph` also follows the knowledge graph (see above); at most 10 questions a minute per user |
+| `GET /api/ask/{id}` | The ask: `pending`, `done`, `refused` or `failed`; the answer sentences with their citations (URL, heading, quote), what the checks removed, and the chunks found with their scores; in graph mode the subgraph (nodes, and edges with their confidence and the pages and text that state them). Only for the user who asked, or an admin |
 | `GET /api/graph/nodes?q=&limit=` | Graph nodes whose name or alias matches: exact first, then by prefix or likeness |
 | `GET /api/graph/nodes/{id}/neighbors?depth=&fan_out=` | The subgraph around a node, 1 or 2 hops, at most `fan_out` edges from each node, each edge with the pages and text that state it |
 | `GET /api/documents?site=&limit=&offset=` | Each page's latest version, newest first, with the total |

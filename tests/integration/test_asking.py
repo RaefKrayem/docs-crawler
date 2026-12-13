@@ -17,8 +17,12 @@ import pytest
 from redis import Redis
 from sqlalchemy.orm import Session, sessionmaker
 
-from docs_crawler.db.models import EMBED_DIM, Ask, Chunk
+from docs_crawler.db.models import EMBED_DIM, Ask, AskMode, Chunk
 from docs_crawler.db.repository import save_document, upsert_page
+from docs_crawler.graph.keys import node_ref
+from docs_crawler.graph.retrieval import GraphQuestion, Subgraph
+from docs_crawler.graph.store import EdgeMention, store_facts
+from docs_crawler.llm.interface import ChatModel
 from docs_crawler.processing.blocks import Block, ParagraphBlock
 from docs_crawler.processing.hashing import content_hash
 from docs_crawler.processing.schema import CleanDocument, document_id
@@ -84,7 +88,7 @@ def forget_cached_questions(redis_client: Redis) -> Iterator[None]:
         redis_client.delete(*keys)
 
 
-def deps_for(session: Session, redis: Redis, chat: FakeChat) -> AskDeps:
+def deps_for(session: Session, redis: Redis, chat: ChatModel) -> AskDeps:
     factory = sessionmaker(bind=session.connection(), join_transaction_mode="create_savepoint")
     return AskDeps(factory, chat, FakeEmbedder(), redis, max_distance=0.5)
 
@@ -125,8 +129,8 @@ def save_chunk(session: Session, words: str, embedding: list[float]) -> int:
     return chunk.id
 
 
-def new_ask(session: Session, question: str) -> uuid.UUID:
-    ask = Ask(question=question)
+def new_ask(session: Session, question: str, mode: AskMode = "rag") -> uuid.UUID:
+    ask = Ask(question=question, mode=mode)
     session.add(ask)
     session.flush()
     return ask.id
@@ -249,3 +253,95 @@ def test_an_unknown_ask_is_an_error(session: Session, redis_client: Redis) -> No
     deps = deps_for(session, redis_client, FakeChat(Answer(answerable=False, sentences=[])))
     with pytest.raises(AskNotFoundError):
         answer_question(uuid.uuid4(), deps)
+
+
+class GraphChat:
+    """A stand-in for Qwen in graph mode: names the entities, then answers."""
+
+    model = "fake-answer"
+
+    def __init__(self, found: GraphQuestion, answer: Answer) -> None:
+        self.found, self.answer = found, answer
+        self.users: list[str] = []
+
+    def structured(self, purpose: str, system: str, user: str, schema: type[Any]) -> Any:
+        assert purpose == "answer"
+        self.users.append(user)
+        return self.found if schema is GraphQuestion else self.answer
+
+
+def test_graph_mode_answers_from_the_chunks_behind_a_chain_of_facts(
+    session: Session, redis_client: Redis, marker: str
+) -> None:
+    load = node_ref("Function", f"{marker}.load", "python")
+    decode = node_ref("Class", f"{marker}.DecodeError", "python")
+    base = node_ref("Class", f"{marker}.BaseError", "python")
+    raises_text = f"{marker}.load raises {marker}.DecodeError on bad input."
+    inherits_text = f"{marker}.DecodeError is a subclass of {marker}.BaseError."
+    raises_chunk = save_chunk(session, raises_text, axis(0.9))
+    # Too far from the question for search alone (distance 0.7): only the graph finds it.
+    far_chunk = save_chunk(session, inherits_text, axis(0.3))
+    edges = [
+        (raises_chunk, EdgeMention("RAISES", load, decode, raises_text, strength=9)),
+        (far_chunk, EdgeMention("INHERITS_FROM", decode, base, inherits_text, strength=10)),
+    ]
+    for chunk_id, edge in edges:
+        store_facts(session, session.get_one(Chunk, chunk_id), [], [edge])
+    ask_id = new_ask(session, f"what is the base class of what {marker}.load raises?", "graph")
+    chat = GraphChat(
+        GraphQuestion(entities=[load.name], relations=["RAISES", "INHERITS_FROM"]),
+        Answer(
+            answerable=True,
+            sentences=[
+                cited("It raises DecodeError.", 1, "raises"),
+                cited("DecodeError is a subclass of BaseError.", 2, "is a subclass of"),
+            ],
+        ),
+    )
+
+    result = answer_question(ask_id, deps_for(session, redis_client, chat))
+
+    ask = stored(session, ask_id)
+    assert (result.status, result.removed) == ("done", 0)
+    answer = CheckedAnswer.model_validate(ask.answer)
+    assert [s.citations[0].chunk_id for s in answer.sentences] == [raises_chunk, far_chunk]
+    assert chat.users[1].startswith(
+        f"Graph facts:\n- {load.name} (Function) RAISES {decode.name} (Class). "
+        f'source 1 says "{raises_text}"\n'
+        f"- {decode.name} (Class) INHERITS_FROM {base.name} (Class). "
+        f'source 2 says "{inherits_text}"\n\nSources:'
+    )
+    subgraph = Subgraph.model_validate(ask.subgraph)
+    assert {n.name: n.start for n in subgraph.nodes} == {
+        load.name: True,
+        decode.name: False,
+        base.name: False,
+    }
+    assert [(e.type, e.confidence) for e in subgraph.edges] == [
+        ("RAISES", 0.9),
+        ("INHERITS_FROM", 1.0),
+    ]
+    assert ask.retrieved is not None
+    far = next(hit for hit in ask.retrieved if hit["chunk_id"] == far_chunk)
+    assert (far["source"], far["vector_rank"], round(float(str(far["distance"])), 2)) == (
+        2,
+        None,
+        0.7,
+    )
+
+
+def test_graph_mode_with_no_entity_found_and_no_close_chunk_is_refused(
+    session: Session, redis_client: Redis, marker: str
+) -> None:
+    save_chunk(session, f"{marker} is about something else", axis(0.3))
+    ask_id = new_ask(session, f"what is {marker}?", "graph")
+    chat = GraphChat(
+        GraphQuestion(entities=[f"{marker}-nothing"], relations=[]),
+        Answer(answerable=True, sentences=[]),
+    )
+
+    result = answer_question(ask_id, deps_for(session, redis_client, chat))
+
+    ask = stored(session, ask_id)
+    assert (result.status, ask.refusal_reason, len(chat.users)) == ("refused", TOO_FAR, 1)
+    assert ask.subgraph == {"nodes": [], "edges": []}
