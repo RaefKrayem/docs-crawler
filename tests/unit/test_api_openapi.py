@@ -42,6 +42,8 @@ def test_all_the_endpoints_the_ui_needs_are_there() -> None:
         "/api/auth/me",
         "/api/search",
         "/api/search/hybrid",
+        "/api/ask",
+        "/api/ask/{ask_id}",
         "/api/documents",
         "/api/documents/{document_id}",
         "/api/documents/{document_id}/versions",

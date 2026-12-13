@@ -28,6 +28,8 @@ class ApiSettings(BaseSettings):
     access_token_minutes: int = Field(default=15, ge=1)
     refresh_token_days: int = Field(default=7, ge=1)
     login_attempts_per_minute: int = Field(default=5, ge=1)
+    # Each question costs a model call, so one user can ask only this many a minute.
+    asks_per_minute: int = Field(default=10, ge=1)
 
     @model_validator(mode="after")
     def _two_different_users(self) -> "ApiSettings":

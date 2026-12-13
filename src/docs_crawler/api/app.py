@@ -13,7 +13,7 @@ from redis import Redis
 from sqlalchemy.orm import Session, sessionmaker
 
 from docs_crawler.api.health_probe import LiveProbe
-from docs_crawler.api.routes import admin, auth, crawls, documents, health, search
+from docs_crawler.api.routes import admin, ask, auth, crawls, documents, health, search
 from docs_crawler.api.settings import ApiSettings, get_api_settings
 from docs_crawler.config import Settings, get_settings
 from docs_crawler.crawler.ratelimit import RateLimiter
@@ -39,6 +39,7 @@ TAGS = [
         "name": "search",
         "description": "Full-text search with highlighted snippets; hybrid search over chunks.",
     },
+    {"name": "ask", "description": "Questions answered with citations by a model worker."},
     {"name": "documents", "description": "Cleaned pages, their versions and raw HTML."},
     {"name": "crawls", "description": "Crawls and their progress; admins start them."},
     {"name": "dead letters", "description": "URLs that kept failing; admins retry them."},
@@ -105,6 +106,6 @@ def create_app(api_settings: ApiSettings | None = None) -> FastAPI:
     app.state.api_settings = api_settings or get_api_settings()
     app.include_router(health.router, prefix=API_PREFIX)
     app.include_router(auth.router, prefix=API_PREFIX)
-    for router in (search.router, documents.router, crawls.router, admin.router):
+    for router in (search.router, ask.router, documents.router, crawls.router, admin.router):
         app.include_router(router, prefix=API_PREFIX)
     return app
