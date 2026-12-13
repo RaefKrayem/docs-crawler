@@ -18,6 +18,9 @@ from docs_crawler.graph.ontology import Language, edge_allowed
 from docs_crawler.graph.store import EdgeMention, NodeMention
 
 MIN_STRENGTH, MAX_STRENGTH = 1, 10
+# Language names the LLM sometimes gives as a Module or Class. The Language nodes are made
+# by code; `html` and `http` are left out, since they are also Python modules.
+LANGUAGE_NOT_CODE = frozenset({"python", "javascript"})
 
 
 class RuleError(ValueError):
@@ -72,6 +75,7 @@ def collapse(text: str) -> str:
 
 def _checked_node(node: ExtractedNode, text: str, language: Language | None) -> NodeRef:
     _require_span(node.span, text)
+    _require_not_language(node.name)
     props: dict[str, str] = {}
     if node.type == "Function" and node.function_kind:
         props["kind"] = node.function_kind
@@ -94,8 +98,8 @@ def _checked_edge(
     if not MIN_STRENGTH <= edge.strength <= MAX_STRENGTH:
         raise RuleError(f"strength {edge.strength} is not between 1 and 10")
     _require_span(edge.span, text)
-    source = _end(edge.source, edge.source_type, language, by_name, keys)
-    target = _end(edge.target, edge.target_type, language, by_name, keys)
+    source = _end(edge.source, edge.source_type, text, language, by_name, keys)
+    target = _end(edge.target, edge.target_type, text, language, by_name, keys)
     if source.key == target.key:
         raise RuleError(f"{edge.type} from {source.key} to itself")
     if edge.type == "REPLACED_BY" and _language_of(source) != _language_of(target):
@@ -115,24 +119,41 @@ def _checked_edge(
 def _end(
     name: str,
     node_type: ExtractedNodeType,
+    text: str,
     language: Language | None,
     by_name: dict[tuple[str, str], NodeRef],
     keys: set[tuple[str, str]],
 ) -> NodeRef:
-    """The node an edge end names: one of the answer's nodes or the page's known facts."""
+    """The node an edge end names: one of the answer's nodes, a known fact of the page, or
+    a name the LLM forgot to list as a node, if the chunk text contains it."""
     found = by_name.get((node_type, name))
     if found is not None:
         return found
-    if node_type != "WebFeature":  # a web feature's key needs its kind, given only on nodes
-        ref = node_ref(node_type, name, language)
-        if (ref.type, ref.key) in keys:
-            return ref
-    raise RuleError(f"edge end {node_type} {name!r} is not a node of this chunk")
+    if node_type == "WebFeature":  # its key needs the kind, which only a node gives
+        raise RuleError(f"edge end WebFeature {name!r} is not a node of this chunk")
+    _require_not_language(name)
+    ref = node_ref(node_type, name, language)
+    if (ref.type, ref.key) in keys or _named_in(name, text):
+        return ref
+    raise RuleError(f"edge end {node_type} {name!r} is not a node or a name in the chunk text")
 
 
 def _language_of(ref: NodeRef) -> str:
     prefix = ref.key.partition(":")[0]
     return prefix.partition("_")[0]  # html_element -> html, http_header -> http
+
+
+def _named_in(name: str, text: str) -> bool:
+    """The text names it, maybe without the module: "Path" for pathlib.Path."""
+    folded = text.casefold()
+    return any(
+        part in folded for part in {collapse(name).casefold(), name.rsplit(".", 1)[-1].casefold()}
+    )
+
+
+def _require_not_language(name: str) -> None:
+    if name.strip().casefold() in LANGUAGE_NOT_CODE:
+        raise RuleError(f"{name!r} is a language, which only code adds to the graph")
 
 
 def _require_span(span: str, text: str) -> None:

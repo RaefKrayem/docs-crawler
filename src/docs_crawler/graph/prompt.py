@@ -39,6 +39,10 @@ Fields that do not apply to a node's type are null.
 Edge types, with the only allowed source and target types:
 {_endpoints()}
 For RAISES, set condition to when the error is raised, if the text says; otherwise null.
+ADDED_IN only when the text says the thing itself was added or is new in that version
+("Added in version 3.4"). "Changed in version" is not ADDED_IN: give no edge for it.
+DEPRECATED_IN only when the text says the thing itself is deprecated in or since that
+version; a removed or deprecated parameter of it is not.
 
 Rules:
 - Use names exactly as they appear in the text, with the full dotted name when the text
@@ -48,6 +52,7 @@ Rules:
 - Every edge's source and target must also be listed in nodes, or be one of the page's
   known facts.
 - span: one continuous piece of the text, copied word for word, at most 20 words.
+  Never join pieces with "..." or "…": if no single piece states the fact, skip it.
 - description: at most 15 words, based only on the text.
 - strength: from 1 to 10, how clearly the text ties the source and the target:
   10 = stated directly and clearly, 5 = implied, 1 = only loosely connected.
