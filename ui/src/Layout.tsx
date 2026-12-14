@@ -17,6 +17,7 @@ export function Layout() {
             </NavLink>
             <NavLink to="/search">Search</NavLink>
             <NavLink to="/ask">Ask</NavLink>
+            <NavLink to="/graph">Graph</NavLink>
           </nav>
           {me.data && (
             <div className="user">
