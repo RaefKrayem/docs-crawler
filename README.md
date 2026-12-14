@@ -100,6 +100,13 @@ page among the first 5 chunks retrieved), correctness, and refusals, and writes
 `<out>/<mode>-<chunker>.md` and `.json` (`--out`, default `eval/results`).
 `--judge-sheet` also writes 10 judge grades for a person to check.
 
+Answers vary a little between runs even at temperature 0, so each mode was run 3 times
+(`--out eval/results/round-1` to `round-3`) and the comparisons use the means:
+`eval/results/chunking.md` (section vs window chunks) and `eval/results/rag-vs-graph.md`
+(RAG vs GraphRAG per category, with the failures explained; on the multi-hop questions
+GraphRAG answers 7.3 of 8, RAG 2 of 8). The judge's grades were checked by hand on 10 of
+them (`eval/results/round-1/rag-section-judge-check.md`): agreed on 10 of 10.
+
 ## Prerequisites
 
 - Git
