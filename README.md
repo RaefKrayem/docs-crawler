@@ -553,6 +553,45 @@ To make it again from your own crawls (run on your PC, with the services up):
 uv run python -m docs_crawler.export_sample --per-site 120 --out export
 ```
 
+## Database dump
+
+The whole database (pages, versions, chunks with their embeddings, the knowledge graph,
+asks, model calls) is one file, too big for git:
+[`docs-crawler.dump`](https://github.com/RaefKrayem/docs-crawler/releases/download/phase2-submission/docs-crawler.dump)
+on the [`phase2-submission` release](https://github.com/RaefKrayem/docs-crawler/releases/tag/phase2-submission).
+It holds no passwords or sessions: the API sets the admin's and viewer's passwords from
+your `.env` when it starts.
+
+To restore it, from the repository root with the file there:
+
+1. Create `.env` as in "Run locally", step 1.
+2. Start only Postgres, on an empty volume (`down -v` deletes the data of an earlier run):
+
+   ```
+   docker compose down -v
+   docker compose up -d postgres
+   ```
+
+3. Copy the file in and restore it:
+
+   ```
+   docker compose cp docs-crawler.dump postgres:/tmp/docs-crawler.dump
+   docker compose exec postgres sh -c 'pg_restore --no-owner -U $POSTGRES_USER -d $POSTGRES_DB /tmp/docs-crawler.dump && rm /tmp/docs-crawler.dump'
+   ```
+
+4. Start the rest: `docker compose up -d --build`. `migrate` finds the schema already up
+   to date.
+
+To make the file again from your own data (run on your PC, with the services up):
+
+```
+uv run python -m docs_crawler.dump_database --out docs-crawler.dump
+```
+
+It restores the database into an empty scratch database inside the postgres container
+(which proves the dump restores), removes the password hashes and sessions there, and
+dumps that copy. Your database is only read.
+
 ## The web UI
 
 Open `http://127.0.0.1:8081` (`UI_PORT`) and log in with `ADMIN_USERNAME` / `ADMIN_PASSWORD`
