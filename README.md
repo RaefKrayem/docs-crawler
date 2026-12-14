@@ -38,6 +38,11 @@ from every worker, share one Redis rate limit (`MODEL_REQUESTS_PER_MINUTE`, defa
 A model job that keeps failing becomes a dead letter like a crawl job, and an admin can
 send it back from the same list.
 
+Cost: `uv run python -m docs_crawler.cost_report > docs/cost-report.md` adds up
+`model_calls` per purpose, model and stage (indexing, asking, evaluation). The committed
+[`docs/cost-report.md`](docs/cost-report.md) covers everything up to the evaluation:
+$9.86 in all, $9.52 of it indexing (graph extraction $8.82, embeddings $0.70).
+
 Model jobs run on their own `model-worker` service, which reads only the `index`,
 `extract` and `ask` queues, so slow model calls never hold up crawl jobs. It scales like
 the crawl workers (`docker compose up -d --scale model-worker=2`), and `GET /api/health`
