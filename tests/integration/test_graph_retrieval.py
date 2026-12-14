@@ -178,6 +178,39 @@ def test_a_fact_whose_page_changed_is_not_used(session: Session, chain: Chain) -
     assert [edge.type for edge in context.subgraph.edges if edge.source == decode] == []
 
 
+def test_a_named_class_brings_the_chunk_that_defines_it_first(
+    session: Session, chain: Chain
+) -> None:
+    root = chain.root.name
+    # The name's entry, far from the question, and a chunk that only mentions the name.
+    entry = save_chunk(session, f"exception {root}(msg)\n\nRaised when it fails.", axis(0.1))
+    save_chunk(session, f"Some functions raise {root} too.", axis(0.99))
+
+    starts = [node_id(session, chain.load), node_id(session, chain.root)]
+    context = graph_context(session, starts, RELATIONS, QUESTION)
+
+    chunks = chain.chunks
+    assert context.chunk_ids[:4] == [
+        entry.id,  # load has no entry line, only the line of the fact it states
+        chunks["raises"].id,
+        chunks["decode"].id,
+        chunks["base"].id,
+    ]
+
+
+def test_an_entry_with_a_kind_word_wins_over_a_line_of_example_code(
+    session: Session, chain: Chain
+) -> None:
+    base = chain.base.name
+    example = save_chunk(session, f"Example:\n{base}(1)\nprints 1", axis(0.99))
+    entry = save_chunk(session, f"exception {base}\n\nThe base class.", axis(0.2))
+
+    context = graph_context(session, [node_id(session, chain.base)], RELATIONS, QUESTION)
+
+    assert context.chunk_ids[0] == entry.id
+    assert example.id not in context.chunk_ids
+
+
 def test_no_start_node_finds_nothing(session: Session) -> None:
     context = graph_context(session, [], RELATIONS, QUESTION)
     assert (context.chunk_ids, context.subgraph.edges) == ([], [])
