@@ -115,14 +115,25 @@ def query_vector(redis: Redis, embedder: Embedder, question: str) -> list[float]
 
     Raises ModelCallError when the model is not reachable and the vector is not cached.
     """
-    question = " ".join(question.split())
-    key = f"query-embedding:{embedder.model}:{embedder.dimensions}:{text_hash(question)}"
-    cached = redis.get(key)
+    key = query_cache_key(embedder.model, embedder.dimensions, question)
+    cached = cached_query_vector(redis, key)
     if cached is not None:
-        vector: list[float] = json.loads(str(cached))
-        return vector
-    vector = embedder.embed_query(question)
+        return cached
+    vector = embedder.embed_query(" ".join(question.split()))
     redis.set(key, json.dumps(vector), ex=QUERY_CACHE_SECONDS)
+    return vector
+
+
+def query_cache_key(model: str, dimensions: int, question: str) -> str:
+    """Where a question's vector is cached; questions differing only in spaces share it."""
+    return f"query-embedding:{model}:{dimensions}:{text_hash(' '.join(question.split()))}"
+
+
+def cached_query_vector(redis: Redis, key: str) -> list[float] | None:
+    cached = redis.get(key)
+    if cached is None:
+        return None
+    vector: list[float] = json.loads(str(cached))
     return vector
 
 

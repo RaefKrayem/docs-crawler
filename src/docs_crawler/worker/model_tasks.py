@@ -1,6 +1,7 @@
 """Phase 2 model jobs: the tasks on the model queues, and sending jobs to them.
 
-Only the model-worker service reads these queues (index, extract, ask). It may run its
+Only the model-worker service reads these queues (index, extract, ask; search questions
+are embedded on the ask queue). It may run its
 jobs in threads (MODEL_WORKER_POOL=threads): the jobs mostly wait for the model, and the
 cached clients below (connection pools, HTTP and Redis clients) are thread-safe.
 """
@@ -22,6 +23,14 @@ from docs_crawler.llm.ratelimit import ModelRateLimit
 from docs_crawler.llm.recording import DatabaseRecorder
 from docs_crawler.rag.asking import ANSWER_TASK, AskDeps, answer_question, ask_job, mark_failed
 from docs_crawler.rag.indexing import INDEX_TASK, IndexDeps, index_document, index_job
+from docs_crawler.rag.query_embedding import (
+    EMBED_QUERY_TASK,
+    QUERY_EMBED_TIMEOUT_SECONDS,
+    QUERY_RATE_WAIT_SECONDS,
+    QueryReply,
+    embed_and_reply,
+    push_reply,
+)
 from docs_crawler.worker.app import app, send_model_job
 from docs_crawler.worker.tasks import INFRA_ERRORS
 
@@ -98,6 +107,19 @@ def answer_question_task(ask_id: str, attempt: int = 0) -> str:
     return str(outcome)
 
 
+@app.task(name=EMBED_QUERY_TASK)
+def embed_query_task(question: str, reply_to: str) -> None:
+    """Embed a search question and reply to the waiting API request.
+
+    No retries and no dead letter: the search stops waiting after a few seconds.
+    """
+    try:
+        embed_and_reply(redis_client(), query_embedder(), question, reply_to)
+    except Exception as error:  # the task boundary: reply now, or the search waits it out
+        logger.exception("embedding a search question failed unexpectedly")
+        push_reply(redis_client(), reply_to, QueryReply(error=f"{type(error).__name__}: {error}"))
+
+
 @cache
 def session_factory() -> sessionmaker[Session]:
     """One connection pool per worker process, opened by its first job (after the fork)."""
@@ -149,6 +171,23 @@ def ask_deps() -> AskDeps:
         QwenEmbedder(client, settings.embed_model, record, throttle=model_throttle()),
         redis_client(),
         settings.answer_max_distance,
+    )
+
+
+@cache
+def query_embedder() -> QwenEmbedder:
+    """Embeds search questions: short timeouts, since a search waits for the answer."""
+    settings = get_settings()
+    client = make_client(settings.qwen_api_key, settings.qwen_base_url)
+    return QwenEmbedder(
+        client.with_options(timeout=QUERY_EMBED_TIMEOUT_SECONDS),
+        settings.embed_model,
+        DatabaseRecorder(session_factory()),
+        throttle=ModelRateLimit(
+            RateLimiter(redis_client()),
+            settings.model_requests_per_minute,
+            max_total_wait=QUERY_RATE_WAIT_SECONDS,
+        ),
     )
 
 
