@@ -117,7 +117,7 @@ def test_a_model_without_a_price_is_refused_before_any_call() -> None:
 # --- structured answers ---
 
 
-def test_the_request_asks_for_strict_json_with_thinking_off() -> None:
+def test_the_request_asks_for_strict_json_at_temperature_0_with_thinking_off() -> None:
     sent: list[dict[str, Any]] = []
 
     def handler(request: httpx2.Request) -> httpx2.Response:
@@ -130,6 +130,7 @@ def test_the_request_asks_for_strict_json_with_thinking_off() -> None:
     body = sent[0]
     assert body["model"] == "qwen3.8-flash"
     assert body["enable_thinking"] is False
+    assert body["temperature"] == 0
     assert body["response_format"]["type"] == "json_schema"
     assert body["response_format"]["json_schema"]["strict"] is True
     assert body["response_format"]["json_schema"]["schema"]["additionalProperties"] is False

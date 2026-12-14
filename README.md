@@ -22,7 +22,9 @@ The graph's node and edge types are defined in [`graph/ontology.md`](graph/ontol
 
 Models (Qwen on Alibaba Cloud Model Studio, through its OpenAI-compatible API):
 
-- **Chat** (answers and graph extraction): `qwen3.8-flash`, with thinking turned off.
+- **Chat** (answers and graph extraction): `qwen3.8-flash`, with thinking turned off, at
+  temperature 0 (the provider's default samples, and the same question then named other
+  entities or dropped a step from one run to the next).
 - **Embeddings**: `text-embedding-v4`, 768 dimensions, stored with pgvector.
 
 The prompts are versioned template files in
