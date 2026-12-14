@@ -15,6 +15,7 @@ from celery.signals import celeryd_init
 from docs_crawler.config import SettingsError, get_settings
 from docs_crawler.db.models import MODEL_JOB_KINDS
 from docs_crawler.llm.jobs import ModelJob
+from docs_crawler.rag.query_embedding import EMBED_QUERY_TASK, QUERY_QUEUE
 
 # httpx2 logs every request at INFO; the pipeline already logs one line per page with its
 # status, so the worker log stays one line per page.
@@ -65,6 +66,15 @@ def send_model_job(job: ModelJob, delay_seconds: float = 0) -> None:
         app.send_task(job.task, kwargs=kwargs, queue=job.kind, countdown=delay_seconds)
     else:  # no countdown at all: a countdown of 0 would still mark it as a delayed job
         app.send_task(job.task, kwargs=kwargs, queue=job.kind)
+
+
+def send_query_job(question: str, reply_to: str, expires_seconds: float) -> None:
+    """Queue a search question to be embedded (rag/query_embedding.py).
+
+    It expires when the search stops waiting: a worker drops it unrun if it waited longer.
+    """
+    kwargs = {"question": question, "reply_to": reply_to}
+    app.send_task(EMBED_QUERY_TASK, kwargs=kwargs, queue=QUERY_QUEUE, expires=expires_seconds)
 
 
 @celeryd_init.connect

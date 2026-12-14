@@ -14,16 +14,14 @@ from typing import Annotated, Final
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
-from redis import Redis
 from sqlalchemy import and_, func, select
 
-from docs_crawler.api.deps import QueryEmbedderDep, RedisDep, SessionDep, UserDep
+from docs_crawler.api.deps import QueryEmbedderDep, SessionDep, UserDep
 from docs_crawler.api.queries import latest_versions
 from docs_crawler.db.models import Chunker, Document, Page
-from docs_crawler.llm.errors import ModelCallError
-from docs_crawler.llm.interface import Embedder
 from docs_crawler.processing.clean import Site
-from docs_crawler.rag.search import CANDIDATES, HybridHit, hybrid_search, query_vector
+from docs_crawler.rag.query_embedding import QueuedQueryEmbedder
+from docs_crawler.rag.search import CANDIDATES, HybridHit, hybrid_search
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +122,6 @@ class HybridResults(BaseModel):
 def hybrid(
     session: SessionDep,
     user: UserDep,
-    redis: RedisDep,
     embedder: QueryEmbedderDep,
     q: Annotated[str, Query(min_length=1, max_length=500, examples=["parse json to dict"])],
     site: Site | None = None,
@@ -135,22 +132,23 @@ def hybrid(
     vectors, fused by reciprocal rank fusion (k = 60). Each hit has both ranks, the fused
     score and its cosine distance to the question.
 
-    If the question cannot be embedded (no API key, the model is down or busy), the results
-    are keyword matches only, with `vector: false`, instead of an error.
+    A model worker embeds the question (a new one; repeated questions come from a cache),
+    and the search waits for it at most 10 s. If the question cannot be embedded in time
+    (no API key, the model is down or busy, no worker free), the results are keyword
+    matches only, with `vector: false`, instead of an error.
     """
-    vector, error = question_vector(redis, embedder, q)
+    vector, error = question_vector(embedder, q)
     hits = hybrid_search(session, q, vector, site=site, chunker=chunker, limit=limit)
     return HybridResults(query=q, vector=vector is not None, vector_error=error, hits=hits)
 
 
 def question_vector(
-    redis: Redis, embedder: Embedder | None, question: str
+    embedder: QueuedQueryEmbedder | None, question: str
 ) -> tuple[list[float] | None, str | None]:
     """The question's vector, or None and the reason it has none."""
     if embedder is None:
         return None, "QWEN_API_KEY is not set: keyword search only"
-    try:
-        return query_vector(redis, embedder, question), None
-    except ModelCallError as error:
+    vector, error = embedder.vector(question)
+    if error is not None:
         logger.warning("hybrid search without vectors: %s", error)
-        return None, str(error)
+    return vector, error
