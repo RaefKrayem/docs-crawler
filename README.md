@@ -84,6 +84,22 @@ and functions the question names: the line that opens the entry (`exception OSEr
 `json.loads(s, ...)`), since a fact says what a thing raises or inherits from but never
 when it is raised.
 
+Evaluation: `eval/questions.json` holds 30 questions (10 single fact, 6 multi-source,
+8 multi-hop, 2 listing, 4 unanswerable), each with its expected answer and source URLs,
+checked by hand against the pages (`eval/questions-check.md`). With the stack up, run
+from the repository root on the host:
+
+```bash
+uv run python -m docs_crawler.evaluate --mode rag --chunker section   # or --mode graph, --chunker window
+```
+
+It asks every question through the API as the viewer, waits for the answers, and has
+the answer model grade them against the expected answers
+(`src/docs_crawler/prompts/judge.v1.md`). Per category it reports Recall@5 (an expected
+page among the first 5 chunks retrieved), correctness, and refusals, and writes
+`<out>/<mode>-<chunker>.md` and `.json` (`--out`, default `eval/results`).
+`--judge-sheet` also writes 10 judge grades for a person to check.
+
 ## Prerequisites
 
 - Git

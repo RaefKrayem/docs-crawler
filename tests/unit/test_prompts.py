@@ -17,6 +17,7 @@ def test_every_prompt_file_is_used_and_filled() -> None:
         "answer.v1.md",
         "extract.v1.md",
         "graph-question.v1.md",
+        "judge.v1.md",
     ]
     for prompt in (EXTRACT_PROMPT, QUESTION_PROMPT, SYSTEM_PROMPT, GRAPH_SYSTEM_PROMPT):
         assert "${" not in prompt
