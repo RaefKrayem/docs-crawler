@@ -21,3 +21,6 @@ node_modules/
 .idea/
 .vscode/
 data/
+
+# The database dump for the submission (python -m docs_crawler.dump_database)
+*.dump
