@@ -20,8 +20,14 @@
    the facts of the wanted types on a forward chain come first, and among them the chunks
    closest to the question: the walk knows the edges, the vector knows the question.
    The subgraph is the facts those chunks prove: exactly what the model is shown.
+6. Before them come the chunks that define the classes and functions the question names:
+   the line that opens the entry ("exception OSError", "json.loads(s, ...)"). An edge
+   says what a thing raises or inherits from, never what it is or when it is raised, so
+   without them the last step of a chain ("..., and when is that exception raised?")
+   reached the model only when search happened to find it.
 """
 
+import re
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -33,15 +39,22 @@ from sqlalchemy.orm import Session
 
 from docs_crawler.db.models import Chunk, KgAlias, KgEdge, KgEvidence, KgNode
 from docs_crawler.graph.checks import collapse
+from docs_crawler.graph.extraction import EXTRACTED_CHUNKER
 from docs_crawler.graph.ontology import EdgeType
 from docs_crawler.processing.clean import Site
 from docs_crawler.prompts import load_prompt
-from docs_crawler.rag.search import HybridHit
+from docs_crawler.rag.search import LANGUAGE, HybridHit
 
 HOPS: Final = 3
 FAN_OUT: Final = 8  # edges followed from each node
 MAX_FACTS: Final = 25
 EVIDENCE_CHUNKS: Final = 6
+DEFINITIONS: Final = 3  # of the EVIDENCE_CHUNKS, at most this many define a named node
+DEFINED_TYPES: Final = ("Class", "Function")
+# The word before a name on the line that opens its entry in the Python docs.
+ENTRY_KIND: Final = (
+    r"(exception|class|async|coroutine|awaitable|classmethod|staticmethod|method|function) "
+)
 NODES_PER_NAME: Final = 3
 MAX_NAMES: Final = 5
 SIMILAR: Final = 0.5  # pg_trgm similarity for a name with no exact alias
@@ -260,7 +273,8 @@ def graph_context(
     """Walk from `starts`, choose the evidence chunks, and keep the facts they prove."""
     facts = walk(session, starts, relations)[:max_facts]
     proofs = _proofs(session, [fact.edge_id for fact in facts], site, vector)
-    chunk_ids = evidence_chunks(facts, proofs, max_chunks)
+    definitions = definition_chunks(session, starts, vector, site=site)
+    chunk_ids = evidence_chunks(facts, proofs, max_chunks, first=definitions)
     chosen = set(chunk_ids)
     proofs_of_edge: dict[int, list[Proof]] = defaultdict(list)
     for proof in proofs:
@@ -299,8 +313,64 @@ def neighborhood(session: Session, node_id: int, depth: int, fan_out: int) -> Su
     return subgraph(session, [node_id], [f for f in facts if f.edge_id in proved], proofs)
 
 
-def evidence_chunks(facts: Sequence[Fact], proofs: Sequence[Proof], limit: int) -> list[int]:
-    """Chunk ids to send: the best proof of each fact, taking the hops in turn."""
+def definition_chunks(
+    session: Session,
+    starts: Sequence[int],
+    vector: list[float],
+    *,
+    site: Site | None = None,
+    limit: int = DEFINITIONS,
+) -> list[int]:
+    """For each start node that is a class or function, in order, the chunk that defines
+    it, up to `limit` chunks."""
+    named = select(KgNode.id, KgNode.name).where(
+        KgNode.id.in_(starts), KgNode.type.in_(DEFINED_TYPES)
+    )
+    names: dict[int, str] = {node_id: name for node_id, name in session.execute(named)}
+    chosen: list[int] = []
+    for name in dict.fromkeys(names[start] for start in starts if start in names):
+        found = _definition(session, name, vector, site)
+        if found is not None and found not in chosen:
+            chosen.append(found)
+        if len(chosen) == limit:
+            break
+    return chosen
+
+
+def _definition(session: Session, name: str, vector: list[float], site: Site | None) -> int | None:
+    """The current chunk with a line that opens `name`'s entry: the name at the start of a
+    line, maybe after a kind word, then "(" or the line's end. An entry with a kind word
+    ("exception RuntimeError") wins over a bare name, which can be a line of example code;
+    then the chunk closest to the question."""
+    escaped = re.escape(name)
+    entry = rf"(^|\n)({ENTRY_KIND})?{escaped}(\(|\n|$)"
+    with_kind = rf"(^|\n){ENTRY_KIND}{escaped}(\(|\n|$)"
+    query = (
+        select(Chunk.id)
+        .where(
+            Chunk.is_current,
+            Chunk.chunker == EXTRACTED_CHUNKER,
+            # The full-text index finds the few chunks with the name; the pattern only
+            # reads those.
+            Chunk.search.op("@@")(func.plainto_tsquery(LANGUAGE, name)),
+            Chunk.text.op("~")(entry),
+        )
+        .order_by(
+            case((Chunk.text.op("~")(with_kind), 0), else_=1),
+            Chunk.embedding.cosine_distance(vector),
+            Chunk.id,
+        )
+        .limit(1)
+    )
+    if site is not None:
+        query = query.where(Chunk.site == site)
+    return session.scalar(query)
+
+
+def evidence_chunks(
+    facts: Sequence[Fact], proofs: Sequence[Proof], limit: int, *, first: Sequence[int] = ()
+) -> list[int]:
+    """Chunk ids to send: `first`, then the best proof of each fact, taking the hops in turn."""
     best: dict[int, Proof] = {}
     for proof in proofs:
         best.setdefault(proof.edge_id, proof)
@@ -312,7 +382,7 @@ def evidence_chunks(facts: Sequence[Fact], proofs: Sequence[Proof], limit: int) 
             key = (not fact.wanted, not fact.chain, far, place)
             by_depth[fact.depth].append((key, proof.chunk_id))
     queues = [iter([chunk for _, chunk in sorted(by_depth[depth])]) for depth in sorted(by_depth)]
-    chosen: list[int] = []
+    chosen = list(first)
     while queues and len(chosen) < limit:
         for queue in list(queues):
             # A chunk picked for an earlier fact proves this one too: take the next new one.

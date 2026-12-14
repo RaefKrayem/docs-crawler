@@ -22,7 +22,9 @@ The graph's node and edge types are defined in [`graph/ontology.md`](graph/ontol
 
 Models (Qwen on Alibaba Cloud Model Studio, through its OpenAI-compatible API):
 
-- **Chat** (answers and graph extraction): `qwen3.8-flash`, with thinking turned off.
+- **Chat** (answers and graph extraction): `qwen3.8-flash`, with thinking turned off, at
+  temperature 0 (the provider's default samples, and the same question then named other
+  entities or dropped a step from one run to the next).
 - **Embeddings**: `text-embedding-v4`, 768 dimensions, stored with pgvector.
 
 The prompts are versioned template files in
@@ -77,7 +79,10 @@ follows up to 3 hops from them, never through a Language node, taking at most 8 
 from each node; the facts on forward chains of the wanted types come first. The chunks
 behind the facts (up to 6, every hop in turn, the closest to the question first) and the
 closest search hits (up to 8 sources in all) go to the model with the facts, and the ask
-stores the subgraph it was shown.
+stores the subgraph it was shown. The first of the 6 chunks (up to 3) define the classes
+and functions the question names: the line that opens the entry (`exception OSError`,
+`json.loads(s, ...)`), since a fact says what a thing raises or inherits from but never
+when it is raised.
 
 ## Prerequisites
 

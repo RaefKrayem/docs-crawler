@@ -34,6 +34,10 @@ TIMEOUT_SECONDS: Final = 60.0
 # qwen3.8-flash thinks before answering unless told not to. Thinking is billed as output
 # and slows every call, and these tasks (extraction, cited answers) do not need it.
 NO_THINKING: Final = {"enable_thinking": False}
+# The provider's default samples, so the same question could name other entities or drop a
+# step of its answer from one run to the next. Extraction, answers and grading all want the
+# most likely reply.
+TEMPERATURE: Final = 0.0
 
 
 def make_client(
@@ -89,6 +93,7 @@ class QwenChatModel:
                         "strict": True,
                     },
                 },
+                temperature=TEMPERATURE,
                 extra_body=NO_THINKING,
             )
         except APIError as error:
