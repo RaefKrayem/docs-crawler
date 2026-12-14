@@ -25,6 +25,10 @@ Models (Qwen on Alibaba Cloud Model Studio, through its OpenAI-compatible API):
 - **Chat** (answers and graph extraction): `qwen3.8-flash`, with thinking turned off.
 - **Embeddings**: `text-embedding-v4`, 768 dimensions, stored with pgvector.
 
+The prompts are versioned template files in
+[`src/docs_crawler/prompts/`](src/docs_crawler/prompts/README.md): extraction, the graph
+question, and the cited answer (plus its GraphRAG rules). A changed prompt gets a new file.
+
 Setup: put `QWEN_API_KEY` in `.env` (see `.env.example`). Without it everything starts and
 only model calls fail, with a message naming the setting. Every model call goes through
 `src/docs_crawler/llm/` and is stored with its tokens and cost in `model_calls`. All model calls,

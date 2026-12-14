@@ -35,6 +35,7 @@ from docs_crawler.db.models import Chunk, KgAlias, KgEdge, KgEvidence, KgNode
 from docs_crawler.graph.checks import collapse
 from docs_crawler.graph.ontology import EdgeType
 from docs_crawler.processing.clean import Site
+from docs_crawler.prompts import load_prompt
 from docs_crawler.rag.search import HybridHit
 
 HOPS: Final = 3
@@ -46,21 +47,7 @@ MAX_NAMES: Final = 5
 SIMILAR: Final = 0.5  # pg_trgm similarity for a name with no exact alias
 PROOFS_SHOWN: Final = 3  # evidence shown per edge in a subgraph
 
-QUESTION_PROMPT: Final = """\
-You prepare a knowledge-graph lookup for a question about programming documentation \
-(Python, JavaScript, HTML, HTTP).
-
-Give:
-- entities: the things the question names, at most 5, written as the documentation writes \
-them: full code names where you know them (json.loads, asyncio.Task, Promise.all, \
-Array.prototype.map), HTML elements (dialog), HTTP headers or status codes (Retry-After, 429), \
-versions (3.12, ES2015) or concepts (event loop, concurrency). Never invent an entity the \
-question does not name or clearly refer to.
-- relations: the edge types the answer needs, from: DEFINED_IN (where a thing is defined), \
-METHOD_OF (the class of a method), INHERITS_FROM (base class), RAISES (exceptions raised), \
-RETURNS (what is returned), ADDED_IN, DEPRECATED_IN, REPLACED_BY (what replaces it), \
-USES_CONCEPT (ideas it is about), PART_OF (its language).
-"""
+QUESTION_PROMPT: Final = load_prompt("graph-question.v1.md")
 
 
 class GraphQuestion(BaseModel):
