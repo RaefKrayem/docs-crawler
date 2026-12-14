@@ -327,3 +327,20 @@ mark { background: #ffe58a; color: inherit; padding: 0 2px; border-radius: 3px; 
 .facts { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
 .removed summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 .removed ul { margin: 8px 0 0; font-size: 13px; color: var(--text-soft); }
+
+/* Graph page */
+.graph-card > .card-head { padding: 16px 16px 8px; }
+.graph-canvas { position: relative; height: 560px; border-top: 1px solid var(--line-soft); }
+.swatch { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 50%; }
+.legend { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--text-soft); }
+.legend li { display: flex; align-items: center; gap: 6px; }
+.node-results { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; max-height: 320px; overflow-y: auto; }
+.node-results button {
+  width: 100%; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid transparent;
+  border-radius: 8px; background: none; text-align: left;
+}
+.node-results button:hover { background: var(--bg); }
+.node-results button[aria-pressed="true"] { border-color: var(--accent-line); background: var(--accent-soft); }
+.node-results .muted { margin-left: auto; }
+.facts-list summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.facts-list ul { margin: 8px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 14px; }

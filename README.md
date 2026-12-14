@@ -561,6 +561,12 @@ ask's id stays in the address, so an answer survives a reload and can be shared.
 - **GraphRAG** also lists the graph facts it used: the names it started from and each fact
   with the page that states it.
 
+**Graph** (both roles): find a node by name or alias, pick it, and its neighbourhood is
+drawn (Cytoscape), 1 or 2 hops, each node colored by its type and labelled with its name.
+Click a node to add its own neighbours to the drawing; click an edge to see the pages and the
+text that state the fact, with its confidence. The same facts are listed as text under the
+drawing. The search, the node and the depth stay in the address.
+
 **A document page** (open one from the search or from an answer's sources):
 
 - the title, site, version, crawl time, the source URL, the site's own fields (for example the
@@ -577,7 +583,8 @@ the text before it adds the `<mark>` tags, and the UI lets nothing but `<mark>` 
 **How it is served:** the `ui` container is nginx with the built app (`ui/Dockerfile`). It
 passes `/api` on to the `api` service unchanged (`ui/nginx.conf`), so the app and the API
 share one origin and the browser sends the session cookies with every call. nginx also sends
-`Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`,
+`Content-Security-Policy: default-src 'self'; frame-ancestors 'none'` (plus the hash of the one
+`<style>` rule Cytoscape adds),
 `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`.
 
 ### Working on the UI

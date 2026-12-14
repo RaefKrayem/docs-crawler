@@ -205,3 +205,11 @@ export interface Ask {
   created_at: string;
   answered_at: string | null;
 }
+
+/** A node found by name or alias (GET /graph/nodes). */
+export interface GraphNode {
+  id: number;
+  type: string;
+  key: string;
+  name: string;
+}

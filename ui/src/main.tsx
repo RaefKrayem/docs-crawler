@@ -1,5 +1,5 @@
 import { QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { StrictMode } from "react";
+import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Route, Routes } from "react-router";
 
@@ -20,6 +20,9 @@ import "@fontsource/space-grotesk/latin-600.css";
 import "@fontsource/jetbrains-mono/latin-400.css";
 import "@fontsource/jetbrains-mono/latin-500.css";
 import "./styles.css";
+
+// The graph page brings Cytoscape (about 400 kB): it loads only when the page is opened.
+const Graph = lazy(() => import("./pages/Graph").then((module) => ({ default: module.Graph })));
 
 const queryClient = new QueryClient({
   // A 401 that survived the refresh means the session is over: check "who am I" again,
@@ -56,6 +59,14 @@ createRoot(root).render(
             <Route index element={<Dashboard />} />
             <Route path="search" element={<Search />} />
             <Route path="ask" element={<Ask />} />
+            <Route
+              path="graph"
+              element={
+                <Suspense fallback={<p className="muted">Loading the graph page…</p>}>
+                  <Graph />
+                </Suspense>
+              }
+            />
             <Route path="documents/:id" element={<Document />} />
             <Route path="*" element={<p className="muted">There is no page at this address.</p>} />
           </Route>
