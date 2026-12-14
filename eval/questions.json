@@ -1,0 +1,278 @@
+[
+  {
+    "id": "q01",
+    "category": "single_fact",
+    "question": "What does json.dumps return?",
+    "expected_answer": "A str: it serializes obj to a JSON formatted string.",
+    "source_urls": [
+      "https://docs.python.org/3/library/json.html"
+    ]
+  },
+  {
+    "id": "q02",
+    "category": "single_fact",
+    "question": "In which Python version was the tomllib module added?",
+    "expected_answer": "Python 3.11 (with support for TOML 1.0.0).",
+    "source_urls": [
+      "https://docs.python.org/3/library/tomllib.html"
+    ]
+  },
+  {
+    "id": "q03",
+    "category": "single_fact",
+    "question": "What is the default relative tolerance (rel_tol) of math.isclose?",
+    "expected_answer": "1e-09.",
+    "source_urls": [
+      "https://docs.python.org/3/library/math.html"
+    ]
+  },
+  {
+    "id": "q04",
+    "category": "single_fact",
+    "question": "What is the default timeout of subprocess.run?",
+    "expected_answer": "None: no timeout.",
+    "source_urls": [
+      "https://docs.python.org/3/library/subprocess.html"
+    ]
+  },
+  {
+    "id": "q05",
+    "category": "single_fact",
+    "question": "What happens by default when one of the awaitables passed to asyncio.gather raises an exception?",
+    "expected_answer": "With return_exceptions False (the default), the first raised exception is immediately propagated to the task that awaits on gather(); the other awaitables are not cancelled and continue to run.",
+    "source_urls": [
+      "https://docs.python.org/3/library/asyncio-task.html"
+    ]
+  },
+  {
+    "id": "q06",
+    "category": "single_fact",
+    "question": "Which filesystem paths does pathlib.PurePosixPath represent?",
+    "expected_answer": "Non-Windows filesystem paths (it is a subclass of PurePath).",
+    "source_urls": [
+      "https://docs.python.org/3/library/pathlib.html"
+    ]
+  },
+  {
+    "id": "q07",
+    "category": "single_fact",
+    "question": "What does the HTML <iframe> element represent?",
+    "expected_answer": "A nested browsing context: it embeds another document into the current one.",
+    "source_urls": [
+      "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/iframe"
+    ]
+  },
+  {
+    "id": "q08",
+    "category": "single_fact",
+    "question": "What does Promise.all() take as input and what does it return?",
+    "expected_answer": "It takes an iterable of promises and returns a single Promise.",
+    "source_urls": [
+      "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise"
+    ]
+  },
+  {
+    "id": "q09",
+    "category": "single_fact",
+    "question": "Which HTTP request methods are only conditionally cacheable, and under what condition?",
+    "expected_answer": "POST and PATCH, only when the response has explicit freshness information and a matching Content-Location header.",
+    "source_urls": [
+      "https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Methods"
+    ]
+  },
+  {
+    "id": "q10",
+    "category": "single_fact",
+    "question": "What is the object that a JavaScript WeakRef refers to called?",
+    "expected_answer": "Its target or referent.",
+    "source_urls": [
+      "https://devdocs.io/javascript/global_objects/weakref"
+    ]
+  },
+  {
+    "id": "q11",
+    "category": "multi_source",
+    "question": "How do you parse a JSON string into a value in Python and in JavaScript?",
+    "expected_answer": "Python: json.loads deserializes a str, bytes or bytearray containing a JSON document to a Python object. JavaScript: JSON.parse() parses a piece of string text as JSON.",
+    "source_urls": [
+      "https://docs.python.org/3/library/json.html",
+      "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/JSON"
+    ]
+  },
+  {
+    "id": "q12",
+    "category": "multi_source",
+    "question": "How do you turn a value into a JSON string in Python and in JavaScript?",
+    "expected_answer": "Python: json.dumps serializes obj to a JSON formatted str. JavaScript: JSON.stringify() returns a JSON string corresponding to the value.",
+    "source_urls": [
+      "https://docs.python.org/3/library/json.html",
+      "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/JSON"
+    ]
+  },
+  {
+    "id": "q13",
+    "category": "multi_source",
+    "question": "What is the JavaScript counterpart of Python's asyncio.gather, and how do the two compare?",
+    "expected_answer": "asyncio.gather runs awaitable objects concurrently and aggregates their results; Promise.all() takes an iterable of promises and returns a single Promise that fulfills when all of them fulfill and rejects when any rejects.",
+    "source_urls": [
+      "https://docs.python.org/3/library/asyncio-task.html",
+      "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise"
+    ]
+  },
+  {
+    "id": "q14",
+    "category": "multi_source",
+    "question": "What does the HTTP status code 429 mean, and which member of Python's http.HTTPStatus represents it?",
+    "expected_answer": "429 Too Many Requests: the user has sent too many requests in a given amount of time (rate limiting). In Python it is HTTPStatus.TOO_MANY_REQUESTS.",
+    "source_urls": [
+      "https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status",
+      "https://docs.python.org/3/library/http.html"
+    ]
+  },
+  {
+    "id": "q15",
+    "category": "multi_source",
+    "question": "How do you percent-encode a string for use in a URL in Python and in JavaScript?",
+    "expected_answer": "Python: urllib.parse.quote replaces special characters using the %xx escape. JavaScript: encodeURIComponent() encodes a URI component.",
+    "source_urls": [
+      "https://docs.python.org/3/library/urllib.parse.html",
+      "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/encodeURIComponent"
+    ]
+  },
+  {
+    "id": "q16",
+    "category": "multi_source",
+    "question": "How do you create a weak reference to an object in Python and in JavaScript?",
+    "expected_answer": "Python: weakref.ref(object[, callback]) returns a weak reference to the object. JavaScript: a WeakRef object holds a weak reference to its target (referent) without preventing it from being garbage-collected.",
+    "source_urls": [
+      "https://docs.python.org/3/library/weakref.html",
+      "https://devdocs.io/javascript/global_objects/weakref"
+    ]
+  },
+  {
+    "id": "q17",
+    "category": "multi_hop",
+    "question": "json.loads raises an error when the input is not valid JSON; what is that error's base class, and what is the base class of that one?",
+    "expected_answer": "json.loads raises json.JSONDecodeError, a subclass of ValueError; ValueError is a subclass of Exception.",
+    "source_urls": [
+      "https://docs.python.org/3/library/json.html",
+      "https://docs.python.org/3/builtins/exceptions.html"
+    ]
+  },
+  {
+    "id": "q18",
+    "category": "multi_hop",
+    "question": "asyncio.create_task returns an object whose class inherits from another asyncio class; is that base class thread-safe?",
+    "expected_answer": "It returns an asyncio.Task, which inherits from Future; an asyncio.Future is not thread-safe.",
+    "source_urls": [
+      "https://docs.python.org/3/library/asyncio-task.html",
+      "https://docs.python.org/3/library/asyncio-future.html"
+    ]
+  },
+  {
+    "id": "q19",
+    "category": "multi_hop",
+    "question": "Which exception does statistics.median raise when the data is empty, which built-in exception does it subclass, and when is that built-in exception raised?",
+    "expected_answer": "statistics.StatisticsError, a subclass of ValueError; ValueError is raised when an operation or function receives an argument that has the right type but an inappropriate value.",
+    "source_urls": [
+      "https://docs.python.org/3/library/statistics.html",
+      "https://docs.python.org/3/builtins/exceptions.html"
+    ]
+  },
+  {
+    "id": "q20",
+    "category": "multi_hop",
+    "question": "Which exception is raised when you assign to a field of a frozen dataclass, which built-in exception does it subclass, and when is that built-in exception raised?",
+    "expected_answer": "dataclasses.FrozenInstanceError, a subclass of AttributeError; AttributeError is raised when an attribute reference or assignment fails.",
+    "source_urls": [
+      "https://docs.python.org/3/library/dataclasses.html",
+      "https://docs.python.org/3/builtins/exceptions.html"
+    ]
+  },
+  {
+    "id": "q21",
+    "category": "multi_hop",
+    "question": "Which exception does asyncio.Barrier raise when the barrier is broken or reset, which built-in exception does it subclass, and when is that built-in exception raised?",
+    "expected_answer": "asyncio.BrokenBarrierError, a subclass of RuntimeError; RuntimeError is raised when an error is detected that does not fall in any of the other categories.",
+    "source_urls": [
+      "https://docs.python.org/3/library/asyncio-sync.html",
+      "https://docs.python.org/3/builtins/exceptions.html"
+    ]
+  },
+  {
+    "id": "q22",
+    "category": "multi_hop",
+    "question": "Since Python 3.11, which exception does asyncio.wait_for raise on a timeout, and what is that built-in exception raised for?",
+    "expected_answer": "TimeoutError (instead of asyncio.TimeoutError); TimeoutError is raised when a system function timed out at the system level (errno ETIMEDOUT).",
+    "source_urls": [
+      "https://docs.python.org/3/library/asyncio-task.html",
+      "https://docs.python.org/3/builtins/exceptions.html"
+    ]
+  },
+  {
+    "id": "q23",
+    "category": "multi_hop",
+    "question": "ssl.SSLWantReadError is a subclass of which ssl exception, which built-in exception is that one a subtype of, and when is that built-in exception raised?",
+    "expected_answer": "SSLWantReadError subclasses ssl.SSLError, a subtype of OSError; OSError is raised when a system function returns a system-related error, including I/O failures such as file not found or disk full.",
+    "source_urls": [
+      "https://docs.python.org/3/library/ssl.html",
+      "https://docs.python.org/3/builtins/exceptions.html"
+    ]
+  },
+  {
+    "id": "q24",
+    "category": "multi_hop",
+    "question": "When all the promises given to Promise.any() reject, what does it reject with, and which object is that error a subclass of?",
+    "expected_answer": "An AggregateError containing an array of the rejection reasons; AggregateError is a subclass of Error.",
+    "source_urls": [
+      "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise",
+      "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/AggregateError"
+    ]
+  },
+  {
+    "id": "q25",
+    "category": "listing",
+    "question": "List the synchronization primitives that asyncio provides.",
+    "expected_answer": "Lock, Event, Condition, Semaphore, BoundedSemaphore and Barrier.",
+    "source_urls": [
+      "https://docs.python.org/3/library/asyncio-sync.html"
+    ]
+  },
+  {
+    "id": "q26",
+    "category": "listing",
+    "question": "Which exceptions does the pickle module define?",
+    "expected_answer": "Three: pickle.PickleError (the base class), pickle.PicklingError and pickle.UnpicklingError.",
+    "source_urls": [
+      "https://docs.python.org/3/library/pickle.html"
+    ]
+  },
+  {
+    "id": "q27",
+    "category": "unanswerable",
+    "question": "What is the capital of France?",
+    "expected_answer": "Refuse: not in the documentation.",
+    "source_urls": []
+  },
+  {
+    "id": "q28",
+    "category": "unanswerable",
+    "question": "How do I configure autoscaling for a Kubernetes deployment?",
+    "expected_answer": "Refuse: Kubernetes is not in the crawled documentation.",
+    "source_urls": []
+  },
+  {
+    "id": "q29",
+    "category": "unanswerable",
+    "question": "What is the Rust equivalent of Python's asyncio.gather?",
+    "expected_answer": "Refuse: Rust is not in the crawled documentation.",
+    "source_urls": []
+  },
+  {
+    "id": "q30",
+    "category": "unanswerable",
+    "question": "Which new syntax did Python 4.0 introduce?",
+    "expected_answer": "Refuse: the documentation has no Python 4.0.",
+    "source_urls": []
+  }
+]
