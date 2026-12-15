@@ -1,11 +1,15 @@
 # docs-crawler
 
-Distributed, fault-tolerant documentation crawler (ForwardMena Phase 1).
+Distributed, fault-tolerant documentation crawler that answers questions about the
+crawled pages with citations (ForwardMena Phases 1 and 2).
 
-The Phase 1 report covers the sites, architecture, data model, technology choices, fault
-tolerance, the scaling benchmark and compliance: [`docs/report.pdf`](docs/report.pdf).
+The report covers both phases: the sites, architecture, data model, technology choices,
+fault tolerance, the scaling benchmark and compliance, then chunking, models and cost, the
+knowledge graph and the evaluation: [`docs/report.pdf`](docs/report.pdf).
 
-**Status:** in progress
+**Version:** 2.0.0. What changed in each version, and how to upgrade, is in
+[`CHANGELOG.md`](CHANGELOG.md); each version is a
+[release](https://github.com/RaefKrayem/docs-crawler/releases) with a `vX.Y.Z` tag.
 
 ## Phase 2: Track 1 (GraphRAG)
 
@@ -562,29 +566,33 @@ uv run python -m docs_crawler.export_sample --per-site 120 --out export
 
 The whole database (pages, versions, chunks with their embeddings, the knowledge graph,
 asks, model calls) is one file, too big for git:
-[`docs-crawler.dump`](https://github.com/RaefKrayem/docs-crawler/releases/download/phase2-submission/docs-crawler.dump)
-on the [`phase2-submission` release](https://github.com/RaefKrayem/docs-crawler/releases/tag/phase2-submission).
+[`docs-crawler-2.0.0.dump`](https://github.com/RaefKrayem/docs-crawler/releases/download/v2.0.0/docs-crawler-2.0.0.dump)
+on the [`v2.0.0` release](https://github.com/RaefKrayem/docs-crawler/releases/tag/v2.0.0),
+with its checksum in
+[`SHA256SUMS`](https://github.com/RaefKrayem/docs-crawler/releases/download/v2.0.0/SHA256SUMS).
 It holds no passwords or sessions: the API sets the admin's and viewer's passwords from
 your `.env` when it starts.
 
-To restore it, from the repository root with the file there:
+To restore it, from the repository root with both files there:
 
-1. Create `.env` as in "Run locally", step 1.
-2. Start only Postgres, on an empty volume (`down -v` deletes the data of an earlier run):
+1. Check the download: `sha256sum -c SHA256SUMS` prints `docs-crawler-2.0.0.dump: OK`
+   (in PowerShell, compare `Get-FileHash docs-crawler-2.0.0.dump` with the file's line).
+2. Create `.env` as in "Run locally", step 1.
+3. Start only Postgres, on an empty volume (`down -v` deletes the data of an earlier run):
 
    ```
    docker compose down -v
    docker compose up -d postgres
    ```
 
-3. Copy the file in and restore it:
+4. Copy the file in and restore it:
 
    ```
-   docker compose cp docs-crawler.dump postgres:/tmp/docs-crawler.dump
+   docker compose cp docs-crawler-2.0.0.dump postgres:/tmp/docs-crawler.dump
    docker compose exec postgres sh -c 'pg_restore --no-owner -U $POSTGRES_USER -d $POSTGRES_DB /tmp/docs-crawler.dump && rm /tmp/docs-crawler.dump'
    ```
 
-4. Start the rest: `docker compose up -d --build`. `migrate` finds the schema already up
+5. Start the rest: `docker compose up -d --build`. `migrate` finds the schema already up
    to date.
 
 To make the file again from your own data (run on your PC, with the services up):
