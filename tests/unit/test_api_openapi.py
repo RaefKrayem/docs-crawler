@@ -1,3 +1,5 @@
+from importlib.metadata import version
+
 from fastapi.testclient import TestClient
 
 from docs_crawler.api.app import create_app
@@ -56,3 +58,8 @@ def test_all_the_endpoints_the_ui_needs_are_there() -> None:
         "/api/dlq",
         "/api/dlq/{dead_letter_id}/retry",
     }
+
+
+def test_the_docs_show_the_released_version() -> None:
+    spec = TestClient(create_app(SETTINGS)).get("/api/openapi.json").json()
+    assert spec["info"]["version"] == version("docs-crawler")

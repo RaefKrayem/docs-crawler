@@ -7,6 +7,7 @@ on unchanged and the session cookies have the same path either way. Every route 
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from importlib.metadata import version
 
 from fastapi import FastAPI
 from redis import Redis
@@ -71,7 +72,7 @@ def create_app(api_settings: ApiSettings | None = None) -> FastAPI:
     """Build the app; reads the API settings now, so a bad setting stops it at startup."""
     app = FastAPI(
         title="docs-crawler API",
-        version="1.0.0",
+        version=version("docs-crawler"),  # pyproject.toml's, so the docs match the release
         description="Crawled documentation: search, documents and versions, crawls and "
         "dead letters. Roles: `viewer` reads; `admin` also starts crawls and retries "
         "dead letters.",
