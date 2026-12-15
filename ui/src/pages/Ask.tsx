@@ -1,9 +1,10 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 
 import { api, REFRESH_EVERY_MS } from "../api";
 import type { BackTo } from "../backTo";
+import { BrandMark } from "../Brand";
 import { formatTime, siteLabel, withoutScheme } from "../format";
 import {
   type Answer,
@@ -17,135 +18,250 @@ import {
   type Subgraph,
 } from "../types";
 
-const MODES: { value: AskMode; label: string }[] = [
-  { value: "rag", label: "RAG" },
-  { value: "graph", label: "GraphRAG" },
+const MODES: { value: AskMode; label: string; hint: string }[] = [
+  { value: "rag", label: "RAG", hint: "RAG: keyword and vector search over the pages." },
+  { value: "graph", label: "GraphRAG", hint: "GraphRAG: also follows the knowledge graph, for chains of facts." },
 ];
 
+// Questions from the evaluation set that are answered well, one of each kind.
+const EXAMPLES = [
+  "In which Python version was the tomllib module added?",
+  "How do you parse a JSON string into a value in Python and in JavaScript?",
+  "json.loads raises an error when the input is not valid JSON; what is that error's base class, and what is the base class of that one?",
+];
+
+// The thread lives in the address (?id=…&id=…); a cap keeps the address short.
+const MAX_THREAD = 20;
+
 /**
- * Ask a question; a model worker answers it with citations. The ask's id lives in the
- * address (?id=…), so an answer can be shared, or come back to after a reload, and the
- * page asks the API again every 2 s until the answer is ready.
+ * Ask questions like in a chat: each question and its answer appear in a thread, with
+ * the box to ask in at the bottom. The asks' ids live in the address, so the thread can
+ * be shared, or come back to after a reload. Each question is answered on its own: the
+ * model is not shown the earlier questions.
  */
 export function Ask() {
   const [params, setParams] = useSearchParams();
-  const id = params.get("id") ?? "";
-  const ask = useQuery({
-    queryKey: ["ask", id],
-    queryFn: () => api.get<AskData>(`/ask/${encodeURIComponent(id)}`),
-    enabled: id !== "",
-    refetchInterval: (query) => (query.state.data?.status === "pending" ? REFRESH_EVERY_MS : false),
-  });
+  const ids = [...new Set(params.getAll("id"))];
+  const [question, setQuestion] = useState("");
+  // The question just asked, so its exchange brings itself into view once it loads.
+  const [latest, setLatest] = useState<string | null>(null);
+
+  function addToThread(created: AskCreated) {
+    setLatest(created.id);
+    const next = [...ids, created.id].slice(-MAX_THREAD);
+    setParams(new URLSearchParams(next.map((id) => ["id", id])));
+  }
+
+  const backTo: BackTo = { path: `/ask?${params.toString()}`, label: "Back to the answer" };
 
   return (
-    <>
-      <h1>Ask the docs</h1>
-      <div className="row">
-        <AskForm onAsked={(created) => setParams({ id: created.id })} />
-        <section className="wide stack" aria-label="Answer">
-          {id === "" && (
-            <p className="muted">
-              Ask about Python, JavaScript, HTML or HTTP. The answer comes only from the crawled pages, and every
-              sentence cites the page it comes from.
-            </p>
-          )}
-          {ask.isError && <p className="error">{ask.error.message}</p>}
-          {ask.data && <AskView ask={ask.data} />}
-        </section>
+    <div className="chat">
+      <div className="page-head">
+        <h1>Ask the docs</h1>
+        {ids.length > 0 && (
+          <button type="button" className="button secondary" onClick={() => setParams({})}>
+            New chat
+          </button>
+        )}
       </div>
-    </>
+      {ids.length === 0 ? (
+        <Welcome onPick={setQuestion} />
+      ) : (
+        <section className="thread" aria-label="Questions and answers">
+          {ids.map((id) => (
+            <Exchange key={id} id={id} backTo={backTo} scrollOnLoad={id === latest} />
+          ))}
+        </section>
+      )}
+      <Composer question={question} setQuestion={setQuestion} onAsked={addToThread} />
+    </div>
   );
 }
 
-function AskForm({ onAsked }: { onAsked: (created: AskCreated) => void }) {
-  const [question, setQuestion] = useState("");
+function Welcome({ onPick }: { onPick: (question: string) => void }) {
+  return (
+    <section className="welcome" aria-labelledby="welcome-title">
+      <span className="avatar large">
+        <BrandMark size={28} />
+      </span>
+      <h2 id="welcome-title">What do you want to know?</h2>
+      <p className="muted">
+        Ask about Python, JavaScript, HTML or HTTP. The answer comes only from the crawled pages, and every sentence
+        cites the page it comes from.
+      </p>
+      <ul className="examples" aria-label="Example questions">
+        {EXAMPLES.map((example) => (
+          <li key={example}>
+            <button type="button" onClick={() => onPick(example)}>
+              {example}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function Composer({
+  question,
+  setQuestion,
+  onAsked,
+}: {
+  question: string;
+  setQuestion: (question: string) => void;
+  onAsked: (created: AskCreated) => void;
+}) {
   const [mode, setMode] = useState<AskMode>("rag");
   const [site, setSite] = useState<Site | "">("");
   const send = useMutation({
     mutationFn: () =>
       api.post<AskCreated>("/ask", { question: question.trim(), mode, site: site === "" ? null : site }),
-    onSuccess: onAsked,
+    onSuccess: (created) => {
+      setQuestion("");
+      onAsked(created);
+    },
   });
+  const ready = !send.isPending && question.trim().length >= 3;
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    send.mutate();
+    if (ready) send.mutate();
+  }
+
+  // Enter asks and Shift+Enter starts a new line, as in chat apps; not while an input
+  // method is still composing a character.
+  function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      event.currentTarget.form?.requestSubmit();
+    }
   }
 
   return (
-    <form className="card padded side" onSubmit={submit} aria-label="Ask a question">
-      <label className="field">
-        Question
+    <div className="composer-dock">
+      <form className="composer" onSubmit={submit} aria-label="Ask a question">
+        <label htmlFor="ask-question" className="visually-hidden">
+          Question
+        </label>
         <textarea
+          id="ask-question"
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
-          rows={4}
+          onKeyDown={onKeyDown}
+          rows={2}
           minLength={3}
           maxLength={500}
           required
-          placeholder="e.g. What does json.loads raise for invalid JSON, and what is its base class?"
+          placeholder="Ask about Python, JavaScript, HTML or HTTP…"
         />
-      </label>
-      <div className="field">
-        <span id="ask-mode-label">Mode</span>
-        <div role="group" aria-labelledby="ask-mode-label" className="segmented">
-          {MODES.map((option) => (
-            <button key={option.value} type="button" aria-pressed={mode === option.value} onClick={() => setMode(option.value)}>
-              {option.label}
-            </button>
-          ))}
+        <div className="composer-bar">
+          <div role="group" aria-label="Mode" className="segmented compact">
+            {MODES.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={mode === option.value}
+                title={option.hint}
+                onClick={() => setMode(option.value)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <label htmlFor="ask-site" className="visually-hidden">
+            Site
+          </label>
+          <select id="ask-site" className="compact" value={site} onChange={(e) => setSite(e.target.value as Site | "")}>
+            <option value="">All sites</option>
+            {SITES.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+          <button type="submit" className="button send" disabled={!ready} aria-label={send.isPending ? "Asking" : "Ask"}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+              <path d="M12 19V5M5 12l7-7 7 7" />
+            </svg>
+          </button>
         </div>
-        {/* two lines for both texts, so switching the mode does not move the form */}
-        <span className="small mode-hint">
-          {mode === "rag"
-            ? "Keyword and vector search over the pages."
-            : "Also follows the knowledge graph, for chains of facts across pages."}
-        </span>
-      </div>
-      <label className="field">
-        Site
-        <select value={site} onChange={(e) => setSite(e.target.value as Site | "")}>
-          <option value="">All sites</option>
-          {SITES.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <button type="submit" className="button" disabled={send.isPending || question.trim().length < 3}>
-        {send.isPending ? "Asking…" : "Ask"}
-      </button>
-      {send.isError && <p className="form-message error">{send.error.message}</p>}
-    </form>
+        {send.isError && <p className="form-message error">{send.error.message}</p>}
+      </form>
+      <p className="small muted composer-note">
+        {MODES.find((option) => option.value === mode)?.hint} Each question is answered on its own. Enter asks,
+        Shift+Enter adds a line.
+      </p>
+    </div>
   );
 }
 
-function AskView({ ask }: { ask: AskData }) {
+/** One question on the right and its answer on the left; the answer is asked for every 2 s until it is ready. */
+function Exchange({ id, backTo, scrollOnLoad }: { id: string; backTo: BackTo; scrollOnLoad: boolean }) {
+  const ask = useQuery({
+    queryKey: ["ask", id],
+    queryFn: () => api.get<AskData>(`/ask/${encodeURIComponent(id)}`),
+    refetchInterval: (query) => (query.state.data?.status === "pending" ? REFRESH_EVERY_MS : false),
+  });
+  const question = useRef<HTMLElement>(null);
+  const loaded = ask.data !== undefined;
+
+  useEffect(() => {
+    if (scrollOnLoad && loaded) question.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+  }, [scrollOnLoad, loaded]);
+
+  if (ask.isError) return <p className="error">{ask.error.message}</p>;
+  if (!ask.data) return <p className="muted small">Loading…</p>;
+  const data = ask.data;
   return (
     <>
-      <article className="card padded ask-question">
-        <div className="card-head">
-          <h2>{ask.question}</h2>
-          <span className={`pill ${ask.status === "done" ? "ok" : ask.status}`}>{ask.status}</span>
-        </div>
+      <article ref={question} className="message from-person" aria-label="Question">
+        <p className="bubble">{data.question}</p>
         <p className="small muted">
-          {ask.mode === "graph" ? "GraphRAG" : "RAG"} · {ask.site ? siteLabel(ask.site) : "all sites"} · asked{" "}
-          {formatTime(ask.created_at)}
+          {data.mode === "graph" ? "GraphRAG" : "RAG"} · {data.site ? siteLabel(data.site) : "all sites"} ·{" "}
+          {formatTime(data.created_at)}
         </p>
-        {ask.status === "pending" && <p className="live">A model worker is writing the answer…</p>}
-        {ask.status === "refused" && (
-          <p className="alert notice">Not answered: {ask.refusal_reason ?? "the sources do not answer the question"}.</p>
-        )}
-        {ask.status === "failed" && <p className="error">The answer failed: {ask.error ?? "unknown error"}.</p>}
-        {ask.status === "done" && ask.answer && <AnswerText answer={ask.answer} />}
       </article>
-      {ask.answer && ask.answer.sentences.length > 0 && (
-        <Sources askId={ask.id} answer={ask.answer} retrieved={ask.retrieved ?? []} />
+      <article className="message from-model" aria-label="Answer">
+        <span className="avatar">
+          <BrandMark size={18} />
+        </span>
+        <div className="message-body">
+          <Reply ask={data} backTo={backTo} />
+        </div>
+      </article>
+    </>
+  );
+}
+
+function Reply({ ask, backTo }: { ask: AskData; backTo: BackTo }) {
+  if (ask.status === "pending") {
+    return (
+      <p className="live typing">
+        <span className="typing-dots" aria-hidden="true">
+          <span />
+          <span />
+          <span />
+        </span>
+        A model worker is writing the answer…
+      </p>
+    );
+  }
+  if (ask.status === "refused") {
+    return (
+      <p className="alert notice">Not answered: {ask.refusal_reason ?? "the sources do not answer the question"}.</p>
+    );
+  }
+  if (ask.status === "failed") return <p className="error">The answer failed: {ask.error ?? "unknown error"}.</p>;
+  if (!ask.answer) return null;
+  return (
+    <>
+      <AnswerText askId={ask.id} answer={ask.answer} />
+      {ask.answer.sentences.length > 0 && (
+        <Sources askId={ask.id} answer={ask.answer} retrieved={ask.retrieved ?? []} backTo={backTo} />
       )}
       {ask.subgraph && ask.subgraph.edges.length > 0 && <Facts subgraph={ask.subgraph} />}
-      {ask.answer && ask.answer.removed.length > 0 && (
-        <details className="card padded removed">
+      {ask.answer.removed.length > 0 && (
+        <details className="fold">
           <summary>
             {ask.answer.removed.length} {ask.answer.removed.length === 1 ? "thing" : "things"} removed by the citation
             checks
@@ -161,15 +277,19 @@ function AskView({ ask }: { ask: AskData }) {
   );
 }
 
+function sourceAnchor(askId: string, number: number): string {
+  return `source-${askId}-${number}`;
+}
+
 /** Each sentence with the numbers of its sources; a number jumps to that source below. */
-function AnswerText({ answer }: { answer: Answer }) {
+function AnswerText({ askId, answer }: { askId: string; answer: Answer }) {
   return (
     <div className="answer">
       {answer.sentences.map((sentence, index) => (
         <p key={index}>
           {sentence.text}
           {sourceNumbers(sentence.citations).map((number) => (
-            <a key={number} href={`#source-${number}`} className="cite" aria-label={`Source ${number}`}>
+            <a key={number} href={`#${sourceAnchor(askId, number)}`} className="cite" aria-label={`Source ${number}`}>
               {number}
             </a>
           ))}
@@ -214,26 +334,36 @@ function citedSources(answer: Answer, retrieved: RetrievedChunk[]): Source[] {
   return [...byNumber.values()].sort((a, b) => a.number - b.number);
 }
 
-function backToAnswer(askId: string): BackTo {
-  return { path: `/ask?id=${encodeURIComponent(askId)}`, label: "Back to the answer" };
-}
-
-function Sources({ askId, answer, retrieved }: { askId: string; answer: Answer; retrieved: RetrievedChunk[] }) {
+function Sources({
+  askId,
+  answer,
+  retrieved,
+  backTo,
+}: {
+  askId: string;
+  answer: Answer;
+  retrieved: RetrievedChunk[];
+  backTo: BackTo;
+}) {
+  const titleId = `sources-${askId}`;
   return (
-    <section className="card padded" aria-labelledby="sources-title">
-      <h2 id="sources-title">Sources</h2>
-      <ol className="sources">
+    <section aria-labelledby={titleId}>
+      <h3 id={titleId}>Sources</h3>
+      <ol className="source-cards">
         {citedSources(answer, retrieved).map((source) => (
-          <li key={source.number} id={`source-${source.number}`} value={source.number}>
-            <a href={source.url} target="_blank" rel="noopener noreferrer" className="mono url">
-              {withoutScheme(source.url)}
-            </a>
+          <li key={source.number} id={sourceAnchor(askId, source.number)} className="card">
+            <div className="source-head">
+              <span className="cite static">{source.number}</span>
+              <a href={source.url} target="_blank" rel="noopener noreferrer" className="mono url small">
+                {withoutScheme(source.url)}
+              </a>
+            </div>
             {source.headingPath.length > 0 && <p className="small muted">{source.headingPath.join(" › ")}</p>}
             {source.quotes.map((quote) => (
               <blockquote key={quote}>{quote}</blockquote>
             ))}
             {source.documentId && (
-              <Link to={`/documents/${source.documentId}`} state={backToAnswer(askId)} className="small">
+              <Link to={`/documents/${source.documentId}`} state={backTo} className="small">
                 Open the crawled copy
               </Link>
             )}
@@ -248,8 +378,10 @@ function Sources({ askId, answer, retrieved }: { askId: string; answer: Answer; 
 function Facts({ subgraph }: { subgraph: Subgraph }) {
   const names = new Map(subgraph.nodes.map((node) => [node.id, node.name]));
   return (
-    <section className="card padded" aria-labelledby="facts-title">
-      <h2 id="facts-title">Graph facts used</h2>
+    <details className="fold">
+      <summary>
+        {subgraph.edges.length} graph {subgraph.edges.length === 1 ? "fact" : "facts"} used
+      </summary>
       <p className="small muted">
         Started from {subgraph.nodes.filter((node) => node.start).map((node) => node.name).join(", ") || "no name"}, the names
         found in the question, following up to 3 hops.
@@ -276,6 +408,6 @@ function Facts({ subgraph }: { subgraph: Subgraph }) {
           );
         })}
       </ul>
-    </section>
+    </details>
   );
 }

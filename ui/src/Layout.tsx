@@ -7,7 +7,7 @@ export function Layout() {
   const me = useMe();
   const logout = useLogout();
   return (
-    <>
+    <div className="shell">
       <header className="topbar">
         <div className="topbar-inner">
           <Brand />
@@ -33,6 +33,6 @@ export function Layout() {
       <main>
         <Outlet />
       </main>
-    </>
+    </div>
   );
 }
